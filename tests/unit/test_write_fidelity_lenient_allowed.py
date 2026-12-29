@@ -126,20 +126,27 @@ class TestContentModeEquivalences:
         written = parse(path.read_text(encoding="utf-8")).sections[0].value.items
         assert written == ["§1::ALPHA", "§2::BETA_TWO", "§3::GAMMA"]
 
-    @pytest.mark.xfail(
-        strict=True,
-        reason=(
-            "KNOWN-NOT-COVERED #535: a bare parse() of unquoted [§1::A, ...] splits each element into "
-            "'§1', '::', 'A'. This is a reader-side parse defect; octave_write never sees it because the "
-            "logged § auto-quote runs before its parse, so F1 has nothing to compare. Remove this xfail "
-            "when #535 is fixed."
-        ),
-    )
     def test_bare_parse_of_unquoted_section_refs_in_a_list_535(self) -> None:
         from octave_mcp.core.parser import parse
 
         items = parse("===D===\nSECTION_ORDER::[§1::ALPHA, §2::BETA_TWO]\n===END===\n").sections[0].value.items
         assert items == ["§1::ALPHA", "§2::BETA_TWO"]
+
+    def test_section_sign_inside_unquoted_list_item_535(self) -> None:
+        from octave_mcp.core.emitter import emit
+        from octave_mcp.core.parser import parse
+
+        doc = parse("===R===\nREQUIRED::[valid_OCTAVE,preserve_§_names_verbatim]\n===END===\n")
+        expected = ["valid_OCTAVE", "preserve_§_names_verbatim"]
+        assert doc.sections[0].value.items == expected
+        assert parse(emit(doc)).sections[0].value.items == expected
+
+    def test_adjacent_section_refs_keep_their_spelling_and_boundaries(self) -> None:
+        from octave_mcp.core.parser import parse
+
+        source = "===D===\nREFS::[§1_through_§4,§01::FIRST,§CONTEXT::LOCAL,word §2]\n===END===\n"
+        items = parse(source).sections[0].value.items
+        assert items == ["§1_through_§4", "§01::FIRST", "§CONTEXT::LOCAL", "word", "§2"]
 
     @pytest.mark.parametrize(
         "content",

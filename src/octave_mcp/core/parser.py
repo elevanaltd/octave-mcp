@@ -2535,6 +2535,34 @@ class Parser:
             end_byte=list_end_byte,
         )
 
+    def _parse_list_section_reference(self) -> str | None:
+        """Keep contiguous references such as preserve_§_names and §1::NAME in one list item (GH#535)."""
+        # A reference can start with a word or contain more than one marker,
+        # as in §1_through_§4. Whitespace still separates items in lenient lists.
+        atoms = (TokenType.IDENTIFIER, TokenType.NUMBER)
+        count = 1 if self.current().type in atoms else 0
+        while self.peek(count).type == TokenType.SECTION:
+            marker, label = self.peek(count), self.peek(count + 1)
+            if count and self.peek(count - 1).end_byte != marker.start_byte:
+                break
+            if label.type not in atoms or marker.end_byte != label.start_byte:
+                break
+            count += 2
+
+        if count < 2:
+            return None
+        assign, name = self.peek(count), self.peek(count + 1)
+        if (
+            assign.type == TokenType.ASSIGN
+            and name.type == TokenType.IDENTIFIER
+            and self.peek(count - 1).end_byte == assign.start_byte
+            and assign.end_byte == name.start_byte
+        ):
+            count += 2
+        if count == 2:
+            return None  # Let parse_value handle simple §1 and its optional annotation.
+        return "".join(_token_to_str(self.advance()) for _ in range(count))
+
     def parse_list_item(self) -> Any:
         """Parse a single list item.
 
@@ -2547,6 +2575,11 @@ class Parser:
         Numbered-key syntax (e.g., 1::"string") inside list literals must be
         parsed as InlineMap items, not flattened into separate tokens.
         """
+        if self.current().type == TokenType.SECTION or self.peek().type == TokenType.SECTION:
+            reference = self._parse_list_section_reference()
+            if reference is not None:
+                return reference
+
         # Check for inline map [k::v, k2::v2]
         # Issue #246: Also handle NUMBER::value (numbered-key syntax in lists)
         is_identifier_key = self.current().type == TokenType.IDENTIFIER and self.peek().type == TokenType.ASSIGN
