@@ -142,11 +142,24 @@ class TestContentModeEquivalences:
         assert parse(emit(doc)).sections[0].value.items == expected
 
     def test_adjacent_section_refs_keep_their_spelling_and_boundaries(self) -> None:
+        from octave_mcp.core.emitter import emit
         from octave_mcp.core.parser import parse
 
         source = "===D===\nREFS::[§1_through_§4,§01::FIRST,§CONTEXT::LOCAL,word §2]\n===END===\n"
-        items = parse(source).sections[0].value.items
-        assert items == ["§1_through_§4", "§01::FIRST", "§CONTEXT::LOCAL", "word", "§2"]
+        doc = parse(source)
+        expected = ["§1_through_§4", "§01::FIRST", "§CONTEXT::LOCAL", "word", "§2"]
+        assert doc.sections[0].value.items == expected
+        assert parse(emit(doc)).sections[0].value.items == expected
+
+    def test_compound_section_refs_continue_after_a_named_section(self) -> None:
+        from octave_mcp.core.emitter import emit
+        from octave_mcp.core.parser import parse
+
+        source = "===D===\nREFS::[§1::B_§2,§1::A_§2::B_§03::C,§1::B_ §2]\n===END===\n"
+        doc = parse(source)
+        expected = ["§1::B_§2", "§1::A_§2::B_§03::C", "§1::B_", "§2"]
+        assert doc.sections[0].value.items == expected
+        assert parse(emit(doc)).sections[0].value.items == expected
 
     @pytest.mark.parametrize(
         "content",

@@ -2549,17 +2549,17 @@ class Parser:
                 break
             count += 2
 
-        if count < 2:
-            return None
-        assign, name = self.peek(count), self.peek(count + 1)
-        if (
-            assign.type == TokenType.ASSIGN
-            and name.type == TokenType.IDENTIFIER
-            and self.peek(count - 1).end_byte == assign.start_byte
-            and assign.end_byte == name.start_byte
-        ):
-            count += 2
-        if count == 2:
+            # A named section may itself be followed by another marker, e.g. §1::B_§2.
+            assign, name = self.peek(count), self.peek(count + 1)
+            if (
+                assign.type == TokenType.ASSIGN
+                and name.type == TokenType.IDENTIFIER
+                and label.end_byte == assign.start_byte
+                and assign.end_byte == name.start_byte
+            ):
+                count += 2
+
+        if count <= 2:
             return None  # Let parse_value handle simple §1 and its optional annotation.
         return "".join(_token_to_str(self.advance()) for _ in range(count))
 
