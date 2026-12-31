@@ -5,7 +5,7 @@ META:
   PROJECT::OCTAVE-MCP
   STATUS::APPROVED
   APPROVED_DATE::"2025-12-28"
-  UPDATED::"2026-05-29"
+  UPDATED::"2026-12-31"
   FULL_DOC::".hestai/north-star/000-OCTAVE-MCP-NORTH-STAR.md"
   COMPRESSION_TIER::AGGRESSIVE
   LOSS_PROFILE::drop_narrative_preserve_protocol⊕examples
@@ -32,7 +32,7 @@ THREE_ZONE_MODEL:
     INTERPRETATION_LITERAL_ZONES::exemption_from_normalization_preserves_meaning
     STATUS::ENFORCED
   I2<DETERMINISTIC_ABSENCE>:
-    STATEMENT::"distinguish_absent∨"
+    STATEMENT::distinguish_absent_null_default
     RATIONALE::"downstream must know — didn't check vs. not there"
     INTERPRETATION_LITERAL_ZONES::empty_code_block_distinct_from_absent
     STATUS::ENFORCED
