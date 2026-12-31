@@ -71,13 +71,24 @@ for line in sys.stdin:
         reply["result"] = {
             "tools": [{"name": n, "inputSchema": {"type": "object"}} for n in cfg["tools"]]
         }
+        if cfg["paged"]:
+            tools = reply["result"]["tools"]
+            if (message.get("params") or {}).get("cursor") == "page-two":
+                reply["result"] = {"tools": tools[2:]}
+            else:
+                reply["result"] = {"tools": tools[:2], "nextCursor": "page-two"}
     elif method == "tools/call":
         record({"called": message["params"]["name"], "arguments": message["params"]["arguments"]})
         if cfg["call_mode"] == "rpc_error":
             reply["error"] = {"code": -32603, "message": "boom"}
         else:
             status = "error" if cfg["call_mode"] == "error_status" else "success"
-            payload = {"status": status, "validation_status": "UNVALIDATED", "errors": []}
+            validation = {"invalid_schema": "INVALID", "unvalidated": "UNVALIDATED"}
+            payload = {
+                "status": status,
+                "validation_status": validation.get(cfg["call_mode"], "VALIDATED"),
+                "errors": [],
+            }
             text = "not json" if cfg["call_mode"] == "not_json" else json.dumps(payload)
             content = [] if cfg["call_mode"] == "empty" else [{"type": "text", "text": text}]
             reply["result"] = {
@@ -110,6 +121,7 @@ class FakeServer:
             "stubborn": False,
             "no_server_info": False,
             "exit_after": None,
+            "paged": False,
             **behaviour,
         }
         script = directory / "fake.py"
@@ -225,6 +237,56 @@ def test_healthy_fake_server_passes_and_gets_the_environment(workdir, fake_serve
     assert server.recorded("arguments")[0]["content"].strip(), "no document was sent"
 
 
+def test_healthy_server_passes_when_no_timeout_is_given(workdir, fake_server):
+    """The workflows omit --timeout, so the default limit must let a healthy server pass."""
+    result = run_probe(workdir, "--", *fake_server().command)
+
+    assert_ok(result)
+
+
+def test_healthy_server_passes_without_apis_newer_than_the_anyio_floor(workdir, fake_server):
+    """anyio.fail_at arrived in 4.15; the wheel allows 4.14.2."""
+    loaded = workdir / "floor-loaded"
+    (workdir / "sitecustomize.py").write_text(
+        "import pathlib, types\n"
+        "import anyio\n"
+        "class FloorAPI(types.ModuleType):\n"
+        "    def __getattribute__(self, name):\n"
+        "        if name == 'fail_at':\n"
+        "            raise AttributeError('anyio 4.14 has no fail_at')\n"
+        "        return super().__getattribute__(name)\n"
+        "anyio.__class__ = FloorAPI\n"
+        f"pathlib.Path({str(loaded)!r}).touch()\n"
+    )
+
+    result = run_probe(workdir, "--", *fake_server().command, env={"PYTHONPATH": str(workdir)})
+
+    assert loaded.exists(), "the stand-in for the older anyio was not loaded"
+    assert_ok(result)
+
+
+def test_client_that_cannot_be_imported_reports_a_reason(workdir, fake_server):
+    (workdir / "mcp.py").write_text("raise ImportError('broken mcp client')\n")
+
+    result = run_probe(workdir, "--", *fake_server().command, env={"PYTHONPATH": str(workdir)})
+
+    assert "broken mcp client" in assert_error(result)
+
+
+@pytest.mark.parametrize("arguments, named", [(["--timeout", "oops"], "timeout"), (["--bogus"], "--bogus")])
+def test_bad_command_line_reports_a_reason(workdir, arguments, named):
+    result = run_probe(workdir, *arguments)
+
+    assert named in assert_error(result)
+
+
+def test_help_exits_zero(workdir):
+    result = run_probe(workdir, "--help")
+
+    assert result.returncode == 0, result.stderr
+    assert "--timeout" in result.stdout
+
+
 def test_c1_real_server_passes_with_the_default_command(workdir):
     scripts = sysconfig.get_path("scripts")
     assert (Path(scripts) / "octave-mcp-server").exists(), "octave-mcp-server is not installed"
@@ -320,6 +382,26 @@ def test_c4_a_tool_name_is_repeated(workdir, fake_server):
     assert "octave_write" in assert_error(result)
 
 
+def test_c4_a_tool_is_replaced_keeping_the_count(workdir, fake_server):
+    server = fake_server(tools=[*TOOLS[:-1], "octave_renamed"])
+
+    result = run_probe(workdir, "--timeout", "20", "--", *server.command)
+
+    reason = assert_error(result)
+    assert TOOLS[-1] in reason
+    assert "octave_renamed" in reason
+
+
+def test_c4_an_extra_tool_on_a_later_page_of_the_list(workdir, fake_server):
+    server = fake_server(tools=[*TOOLS, "octave_surplus"], paged=True)
+
+    result = run_probe(workdir, "--timeout", "20", "--", *server.command)
+
+    reason = assert_error(result)
+    assert "octave_surplus" in reason
+    assert not [name for name in TOOLS if name in reason], reason
+
+
 @pytest.mark.parametrize("silent_at", ["initialize", "tools/list", "tools/call"])
 def test_c5_server_stops_answering(workdir, fake_server, silent_at):
     server = fake_server(silent_at=silent_at)
@@ -328,6 +410,16 @@ def test_c5_server_stops_answering(workdir, fake_server, silent_at):
 
     assert_timed_out(result, 4, server)
     assert_gone(server.recorded("pid"))
+
+
+def test_c5_tools_list_timeout_is_not_reported_as_initialize(workdir, fake_server):
+    server = fake_server(silent_at="tools/list")
+
+    result = run_probe(workdir, "--timeout", "2", "--", *server.command)
+
+    reason = assert_error(result)
+    assert is_timeout(reason)
+    assert "initialize" not in reason
 
 
 def test_c5_silent_server_that_ignores_a_polite_stop(workdir, fake_server):
@@ -366,7 +458,18 @@ def test_c5_server_answers_everything_then_refuses_to_stop(workdir, fake_server)
     assert_gone(server.recorded("pid"))
 
 
-@pytest.mark.parametrize("call_mode", ["is_error", "error_status", "rpc_error", "empty", "not_json"])
+@pytest.mark.parametrize(
+    "call_mode",
+    [
+        "is_error",
+        "error_status",
+        "rpc_error",
+        "empty",
+        "not_json",
+        "invalid_schema",
+        "unvalidated",
+    ],
+)
 def test_c8_validate_answers_with_an_error(workdir, fake_server, call_mode):
     server = fake_server(call_mode=call_mode)
 
