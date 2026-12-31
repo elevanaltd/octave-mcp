@@ -345,6 +345,8 @@ jobs:
 
       - name: Test MCP server startup
         run: |
+          # An empty folder: from the checkout, the server could fall back to its schemas.
+          cd "$(mktemp -d)"
           python - <<'PY'
           import pathlib
           import octave_mcp
@@ -352,7 +354,7 @@ jobs:
           print(f"octave_mcp imported from {path}")
           assert "site-packages" in path.parts, f"not_an_installed_wheel::{path}"
           PY
-          python tools/mcp_stdio_probe.py -- octave-mcp-server
+          python "$GITHUB_WORKSPACE/tools/mcp_stdio_probe.py" -- octave-mcp-server
 
   final-gate:
     name: Final Gate
