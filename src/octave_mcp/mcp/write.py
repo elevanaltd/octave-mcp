@@ -41,7 +41,7 @@ from octave_mcp.core.schema_extractor import SchemaDefinition
 from octave_mcp.core.validator import Validator, _count_literal_zones
 from octave_mcp.mcp.base_tool import BaseTool, SchemaBuilder
 from octave_mcp.mcp.compile_grammar import USAGE_HINTS
-from octave_mcp.mcp.document_mutator import DocumentMutator
+from octave_mcp.mcp.document_mutator import DocumentMutator, has_meta_field
 from octave_mcp.mcp.write_detection import (
     _auto_quote_section_refs_in_values,
     _detect_annotation_too_long,
@@ -1247,6 +1247,23 @@ class WriteTool(BaseTool):
                                 ),
                             }
                         )
+                continue
+
+            # GH#589: META.NEST.A is a path into a nested field, which changes mode
+            # cannot edit. Only a META key that really has a dot in its name
+            # (e.g. v1.0) may be addressed this way.
+            if key.startswith("META.") and "." in key[5:]:
+                if doc is not None and not has_meta_field(doc, key[5:]):
+                    errors.append(
+                        {
+                            "code": "E_UNRESOLVABLE_PATH",
+                            "message": (
+                                f"Unresolvable change path '{key}': fields nested inside META "
+                                f"cannot be edited by path, only META.FIELD is supported. To modify "
+                                f"nested fields, use the content parameter with the full document."
+                            ),
+                        }
+                    )
                 continue
 
             # Pattern 3: Non-META hierarchical dot-paths.
