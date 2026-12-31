@@ -71,12 +71,14 @@ for line in sys.stdin:
         reply["result"] = {
             "tools": [{"name": n, "inputSchema": {"type": "object"}} for n in cfg["tools"]]
         }
-        if cfg["paged"]:
+        if cfg["paged"]:  # {cursor: index of the first tool on the page it asks for}
             tools = reply["result"]["tools"]
-            if (message.get("params") or {}).get("cursor") == "page-two":
-                reply["result"] = {"tools": tools[2:]}
-            else:
-                reply["result"] = {"tools": tools[:2], "nextCursor": "page-two"}
+            cursors = [None, *cfg["paged"]]
+            starts = [0, *cfg["paged"].values(), len(tools)]
+            page = cursors.index((message.get("params") or {}).get("cursor"))
+            reply["result"] = {"tools": tools[starts[page] : starts[page + 1]]}
+            if page + 1 < len(cursors):
+                reply["result"]["nextCursor"] = cursors[page + 1]
     elif method == "tools/call":
         record({"called": message["params"]["name"], "arguments": message["params"]["arguments"]})
         if cfg["call_mode"] == "rpc_error":
@@ -121,7 +123,7 @@ class FakeServer:
             "stubborn": False,
             "no_server_info": False,
             "exit_after": None,
-            "paged": False,
+            "paged": None,
             **behaviour,
         }
         script = directory / "fake.py"
@@ -280,6 +282,14 @@ def test_bad_command_line_reports_a_reason(workdir, arguments, named):
     assert named in assert_error(result)
 
 
+def test_missing_async_backend_reports_startup_failure(workdir, fake_server):
+    (workdir / "sitecustomize.py").write_text("import sys\nsys.modules['anyio._backends._asyncio'] = None\n")
+
+    result = run_probe(workdir, "--", *fake_server().command, env={"PYTHONPATH": str(workdir)})
+
+    assert "asyncio" in assert_error(result)
+
+
 def test_help_exits_zero(workdir):
     result = run_probe(workdir, "--help")
 
@@ -393,7 +403,26 @@ def test_c4_a_tool_is_replaced_keeping_the_count(workdir, fake_server):
 
 
 def test_c4_an_extra_tool_on_a_later_page_of_the_list(workdir, fake_server):
-    server = fake_server(tools=[*TOOLS, "octave_surplus"], paged=True)
+    server = fake_server(tools=[*TOOLS, "octave_surplus"], paged={"page-two": 2})
+
+    result = run_probe(workdir, "--timeout", "20", "--", *server.command)
+
+    reason = assert_error(result)
+    assert "octave_surplus" in reason
+    assert not [name for name in TOOLS if name in reason], reason
+
+
+def test_c4_extra_tool_after_empty_cursor(workdir, fake_server):
+    """A cursor is an opaque string: the empty string is not the end of the list."""
+    server = fake_server(tools=[*TOOLS, "octave_surplus"], paged={"": 4})
+
+    result = run_probe(workdir, "--timeout", "20", "--", *server.command)
+
+    assert "octave_surplus" in assert_error(result)
+
+
+def test_c4_an_extra_tool_on_a_third_page_of_the_list(workdir, fake_server):
+    server = fake_server(tools=[*TOOLS, "octave_surplus"], paged={"page-two": 2, "page-three": 4})
 
     result = run_probe(workdir, "--timeout", "20", "--", *server.command)
 
@@ -420,6 +449,14 @@ def test_c5_tools_list_timeout_is_not_reported_as_initialize(workdir, fake_serve
     reason = assert_error(result)
     assert is_timeout(reason)
     assert "initialize" not in reason
+
+
+def test_c5_timeout_names_pending_rpc(workdir, fake_server):
+    server = fake_server(silent_at="tools/list")
+
+    result = run_probe(workdir, "--timeout", "2", "--", *server.command)
+
+    assert "tools/list" in assert_error(result)
 
 
 def test_c5_silent_server_that_ignores_a_polite_stop(workdir, fake_server):
