@@ -150,13 +150,13 @@ class TestDevSecurityFloors:
     def test_dev_extra_specifier_admits_declared_floor(self, package: str):
         _assert_admits_floor(_data()["project"]["optional-dependencies"]["dev"], package)
 
-    @pytest.mark.parametrize("package", sorted(DEV_FLOORS))
-    def test_dependency_group_specifier_admits_declared_floor(self, package: str):
-        _assert_admits_floor(_data()["dependency-groups"]["dev"], package)
-
     def test_dev_extra_and_group_stay_in_sync(self):
         data = _data()
         assert sorted(data["project"]["optional-dependencies"]["dev"]) == sorted(data["dependency-groups"]["dev"])
+
+    def test_filelock_absent_from_runtime_dependencies(self):
+        runtime = {canonicalize_name(Requirement(r).name) for r in _data()["project"]["dependencies"]}
+        assert "filelock" not in runtime, "filelock must be dev-only (#575), not in project.dependencies"
 
 
 # Guard floor table for each manifest section (tomllib section id -> table).
