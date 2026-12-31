@@ -620,6 +620,39 @@ class TestChangesModeC2EndToEnd:
         assert any("created" in v["hint"] for v in result["fidelity_violations"])
 
     @pytest.mark.parametrize(
+        ("key", "value"),
+        [
+            pytest.param("META.NEST.A", "new", id="nested_field"),
+            pytest.param("META.NEST.A", {"$op": "DELETE"}, id="delete_nested_field"),
+            pytest.param("META.NOPE.A", "new", id="missing_parent"),
+            pytest.param("META.TYPE.A", "new", id="scalar_parent"),
+        ],
+    )
+    async def test_589_nested_meta_path_is_refused(self, tmp_path: Path, key: str, value: Any) -> None:
+        path = tmp_path / "nested.oct.md"
+        path.write_text(_NESTED_META, encoding="utf-8")
+        before = _snapshot(path)
+        result = await _run(path, changes={key: value})
+        assert result["status"] == "error", result
+        assert [e["code"] for e in result["errors"]] == ["E_UNRESOLVABLE_PATH"]
+        assert key in result["errors"][0]["message"]
+        assert _snapshot(path) == before
+
+    @pytest.mark.parametrize(
+        "baseline",
+        [
+            pytest.param("===T===\nMETA:\n  TYPE::X\n  v1.0::old\n===END===\n", id="meta_block"),
+            pytest.param("===META===\nTYPE::X\nv1.0::old\n===END===\n", id="flat_meta_envelope"),
+        ],
+    )
+    async def test_589_existing_meta_key_with_a_dot_is_still_editable(self, tmp_path: Path, baseline: str) -> None:
+        path = tmp_path / "dotted.oct.md"
+        path.write_text(baseline, encoding="utf-8")
+        result = await _run(path, changes={"META.v1.0": "new"})
+        assert result["status"] == "success", result
+        assert path.read_text(encoding="utf-8") == baseline.replace("old", "new")
+
+    @pytest.mark.parametrize(
         ("changes", "expect_in_file"),
         [
             pytest.param({"META.NEW_FIELD": "added"}, "NEW_FIELD::added", id="meta_new_field"),
@@ -737,6 +770,7 @@ class TestCliWrite:
             pytest.param({"NOPE.CHILD": "x"}, id="missing_parent_path"),
             pytest.param({"B.NEW": "x"}, id="missing_block_child"),
             pytest.param({"B": "scalar"}, id="second_top_level_B_beside_the_block"),
+            pytest.param({"META.NEST.A": "x"}, id="nested_meta_path_589"),
         ],
     )
     def test_cli_changes_refuses_creating_a_key(self, tmp_path: Path, changes: dict[str, Any]) -> None:
@@ -763,6 +797,7 @@ class TestCliWrite:
         ("changes", "expect"),
         [
             pytest.param({"META.NEW": "x"}, "NEW::x", id="meta_field_set"),
+            pytest.param({"META.v1.0": "x"}, "v1.0::x", id="existing_dotted_meta_key"),
             pytest.param({"K": "w"}, "K::w", id="existing_top_level_key"),
         ],
     )
@@ -780,4 +815,5 @@ class TestCliWrite:
         assert expect in path.read_text(encoding="utf-8")
 
 
-_CLI_BASE = '===D===\nMETA:\n  TYPE::T\n  VERSION::"1"\nK::v\nB:\n  X::1\n§1::S\n  Y::y\n===END===\n'
+_NESTED_META = "===T===\nMETA:\n  TYPE::X\n  NEST:\n    A::old\n    B::keep\n===END===\n"
+_CLI_BASE = '===D===\nMETA:\n  TYPE::T\n  VERSION::"1"\n  NEST:\n    A::old\n  v1.0::y\nK::v\nB:\n  X::1\n§1::S\n  Y::y\n===END===\n'

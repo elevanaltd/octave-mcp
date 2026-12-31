@@ -68,6 +68,14 @@ class ChangeRoute:
     index: int | None = None
 
 
+def has_meta_field(doc: Any, field_name: str) -> bool:
+    """Whether ``META.<field_name>`` names an existing field: a key of the
+    ``META:`` block, or a flat atom in an ``===META===`` envelope."""
+    return field_name in doc.meta or (
+        doc.name == "META" and any(isinstance(s, Assignment) and s.key == field_name for s in doc.sections)
+    )
+
+
 def resolve_change_route(tool: WriteTool, doc: Any, key: str, new_value: Any) -> ChangeRoute:
     """Resolve a change path to the mutator branch that applies it, without
     mutating ``doc``.

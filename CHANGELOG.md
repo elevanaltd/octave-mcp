@@ -63,6 +63,10 @@ Records `OCTAVE-MCP-DIRECTION-CONTAINER-RECEIPTS-PITH-20261110` (`write_rule`) a
 
 ### Fixed
 
+- **`changes` with a path into a nested META field is refused (#589).** `META.NEST.A` added a key named
+  `NEST.A` and reported success. It now returns `E_UNRESOLVABLE_PATH`, and CLI `--changes` refuses it
+  as `created`. A META key that really has a dot in its name (`META.v1.0`) can still be edited.
+
 - **`octave-tool-reference` `§8::UPSTREAM` no longer calls the hub copy legacy.** It now says
   octave-mcp is upstream, copies elsewhere are synced from it, and are never a re-alignment
   source.

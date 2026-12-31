@@ -69,7 +69,7 @@ from octave_mcp.core.grammar.cst import (
 )
 from octave_mcp.core.lexer import Token, TokenType, normalize_content, tokenize
 from octave_mcp.core.parser import _strip_yaml_frontmatter, parse, parse_with_warnings
-from octave_mcp.mcp.document_mutator import resolve_change_route
+from octave_mcp.mcp.document_mutator import has_meta_field, resolve_change_route
 from octave_mcp.mcp.write_mutation import (
     _extract_op_descriptor,
     _is_delete_sentinel,
@@ -1147,7 +1147,8 @@ def cli_created_violations(baseline: str, changes: dict[str, Any]) -> list[dict[
     NO_AUTO_CREATE): a key that is not already a top-level assignment in
     the baseline would be created, so it is refused, as octave_write
     refuses it. A ``META.<FIELD>`` set and a whole-``META`` replace are the
-    permitted additions. Declared values landing is F2's check here.
+    permitted additions; ``META.NEST.A`` is a nested path, not a field name
+    (#589). Declared values landing is F2's check here.
     """
     try:
         doc0 = parse(baseline)
@@ -1156,7 +1157,9 @@ def cli_created_violations(baseline: str, changes: dict[str, Any]) -> list[dict[
     existing = {s.key for s in doc0.sections if isinstance(s, Assignment)}
     found = []
     for key, value in changes.items():
-        if key.startswith("META.") or (key == "META" and isinstance(value, dict)):
+        if key == "META" and isinstance(value, dict):
+            continue
+        if key.startswith("META.") and ("." not in key[5:] or has_meta_field(doc0, key[5:])):
             continue
         if key not in existing:
             found.append(_mismatch(key, "(absent in baseline)", project_value(value), hint=_HINT_CREATED))
