@@ -53,6 +53,9 @@ Supports:
 - Minimal META sanity (TYPE + VERSION required)
 - Optional schema validation via `--schema` (when schemas exist)
 
+### `mcp_stdio_probe.py`
+**Purpose**: CI check that an installed MCP server starts, lists its tools and validates a document: `python3 mcp_stdio_probe.py [--timeout SECONDS] [-- COMMAND ARGS...]`
+
 ## Round-Trip Example
 
 ```bash

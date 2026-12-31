@@ -345,10 +345,14 @@ jobs:
 
       - name: Test MCP server startup
         run: |
-          # Test server can start and respond to initialization
-          timeout 5s octave-mcp-server || true
-          # Exit code 124 means timeout (server started but didn't exit)
-          # This is expected for a server that waits for input
+          python - <<'PY'
+          import pathlib
+          import octave_mcp
+          path = pathlib.Path(octave_mcp.__file__).resolve()
+          print(f"octave_mcp imported from {path}")
+          assert "site-packages" in path.parts, f"not_an_installed_wheel::{path}"
+          PY
+          python tools/mcp_stdio_probe.py -- octave-mcp-server
 
   final-gate:
     name: Final Gate
