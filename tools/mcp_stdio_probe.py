@@ -41,10 +41,10 @@ async def exchange(session: ClientSession, progress: dict[str, str]) -> tuple[bo
     names: list[str] = []
     cursor = None
     while True:  # the run's time limit ends a list that never stops paging
-        page = await session.list_tools(params=PaginatedRequestParams(cursor=cursor) if cursor else None)
+        page = await session.list_tools(params=PaginatedRequestParams(cursor=cursor) if cursor is not None else None)
         names += [tool.name for tool in page.tools]
         cursor = page.nextCursor
-        if not cursor:
+        if cursor is None:
             break
     missing = [name for name in TOOLS if name not in names]
     unexpected = list((Counter(names) - Counter(TOOLS)).elements())
@@ -99,7 +99,10 @@ def main() -> int:
     parser.add_argument("command", nargs="*", help="server command (default: octave-mcp-server)")
     args = parser.parse_args()
 
-    ok, detail = anyio.run(probe, args.command or ["octave-mcp-server"], args.timeout)
+    try:
+        ok, detail = anyio.run(probe, args.command or ["octave-mcp-server"], args.timeout)
+    except Exception as exc:
+        ok, detail = False, describe(exc)
     print(f"OK::mcp_stdio_probe {detail}" if ok else f"ERROR::{detail}")
     return 0 if ok else 1
 
