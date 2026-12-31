@@ -63,27 +63,33 @@ for line in sys.stdin:
         reply["result"] = {
             "protocolVersion": message["params"]["protocolVersion"],
             "capabilities": {"tools": {}},
-            "serverInfo": {"name": "fake", "version": "0"},
+            "serverInfo": {"name": "stand-in-569", "version": "0"},
         }
+        if cfg["no_server_info"]:
+            del reply["result"]["serverInfo"]
     elif method == "tools/list":
         reply["result"] = {
             "tools": [{"name": n, "inputSchema": {"type": "object"}} for n in cfg["tools"]]
         }
     elif method == "tools/call":
-        record({"called": message["params"]["name"]})
+        record({"called": message["params"]["name"], "arguments": message["params"]["arguments"]})
         if cfg["call_mode"] == "rpc_error":
             reply["error"] = {"code": -32603, "message": "boom"}
         else:
             status = "error" if cfg["call_mode"] == "error_status" else "success"
             payload = {"status": status, "validation_status": "UNVALIDATED", "errors": []}
+            text = "not json" if cfg["call_mode"] == "not_json" else json.dumps(payload)
+            content = [] if cfg["call_mode"] == "empty" else [{"type": "text", "text": text}]
             reply["result"] = {
-                "content": [{"type": "text", "text": json.dumps(payload)}],
+                "content": content,
                 "isError": cfg["call_mode"] == "is_error",
             }
     else:
         reply["result"] = {}
     time.sleep(cfg["delay"])
     print(json.dumps(reply), flush=True)
+    if method == cfg["exit_after"]:
+        sys.exit(0)
 
 if cfg["stubborn"]:
     time.sleep(90)
@@ -102,6 +108,8 @@ class FakeServer:
             "silent_at": None,
             "delay": 0,
             "stubborn": False,
+            "no_server_info": False,
+            "exit_after": None,
             **behaviour,
         }
         script = directory / "fake.py"
@@ -184,6 +192,13 @@ def is_timeout(reason: str) -> bool:
     return re.search(r"timed?[ _-]?out", reason, re.IGNORECASE) is not None
 
 
+def assert_timed_out(result, limit: float, server: FakeServer) -> None:
+    """The server started, and the probe waited the limit out, but not much longer."""
+    assert is_timeout(assert_error(result))
+    assert server.recorded("pid"), "the server never started"
+    assert limit <= result.elapsed < limit + ALLOWANCE
+
+
 def assert_gone(pids: list[int]) -> None:
     deadline = time.monotonic() + 3
     alive = list(pids)
@@ -204,8 +219,10 @@ def test_healthy_fake_server_passes_and_gets_the_environment(workdir, fake_serve
     result = run_probe(workdir, "--timeout", "20", "--", *server.command, env={"PROBE_TEST_MARKER": "handed-on"})
 
     assert_ok(result)
+    assert "stand-in-569" in output_lines(result, "OK::mcp_stdio_probe")[0]
     assert server.recorded("marker") == ["handed-on"]
     assert server.recorded("called") == ["octave_validate"]
+    assert server.recorded("arguments")[0]["content"].strip(), "no document was sent"
 
 
 def test_c1_real_server_passes_with_the_default_command(workdir):
@@ -233,6 +250,9 @@ def test_c1_real_server_passes_with_the_default_command(workdir):
     )
 
     assert_ok(result)
+    # The bare server name: not the command name or a path that merely contains it.
+    ok_line = output_lines(result, "OK::mcp_stdio_probe")[0]
+    assert re.search(r"(?<![\w/-])octave-mcp(?![\w/-])", ok_line), ok_line
     assert not uv_calls.exists(), f"server ran uv: {uv_calls.read_text()}"
 
 
@@ -251,6 +271,25 @@ def test_c3_server_crashes_on_import(workdir):
     reason = assert_error(result)
     assert "initialize" in reason
     assert not is_timeout(reason), "a dead server must be reported as such, not waited out"
+
+
+def test_c1_initialize_reply_without_server_info(workdir, fake_server):
+    server = fake_server(no_server_info=True)
+
+    result = run_probe(workdir, "--timeout", "20", "--", *server.command)
+
+    reason = assert_error(result)
+    assert "initialize" in reason
+    assert not is_timeout(reason), reason
+
+
+def test_c3_server_exits_after_initialize(workdir, fake_server):
+    server = fake_server(exit_after="initialize")
+
+    result = run_probe(workdir, "--timeout", "20", "--", *server.command)
+
+    assert not is_timeout(assert_error(result)), "a dead server must not be waited out"
+    assert server.recorded("pid"), "the server never started"
 
 
 @pytest.mark.parametrize("missing", TOOLS)
@@ -273,14 +312,21 @@ def test_c4_there_is_an_extra_tool(workdir, fake_server):
     assert "octave_surplus" in assert_error(result)
 
 
+def test_c4_a_tool_name_is_repeated(workdir, fake_server):
+    server = fake_server(tools=[*TOOLS, "octave_write"])
+
+    result = run_probe(workdir, "--timeout", "20", "--", *server.command)
+
+    assert "octave_write" in assert_error(result)
+
+
 @pytest.mark.parametrize("silent_at", ["initialize", "tools/list", "tools/call"])
 def test_c5_server_stops_answering(workdir, fake_server, silent_at):
     server = fake_server(silent_at=silent_at)
 
     result = run_probe(workdir, "--timeout", "4", "--", *server.command)
 
-    assert is_timeout(assert_error(result))
-    assert result.elapsed < 4 + ALLOWANCE
+    assert_timed_out(result, 4, server)
     assert_gone(server.recorded("pid"))
 
 
@@ -290,8 +336,7 @@ def test_c5_silent_server_that_ignores_a_polite_stop(workdir, fake_server):
 
     result = run_probe(workdir, "--timeout", "4", "--", *server.command)
 
-    assert is_timeout(assert_error(result))
-    assert result.elapsed < 4 + ALLOWANCE
+    assert_timed_out(result, 4, server)
     assert len(server.recorded("pid")) == 2
     assert_gone(server.recorded("pid"))
 
@@ -302,11 +347,26 @@ def test_c5_one_limit_covers_the_whole_run(workdir, fake_server):
 
     result = run_probe(workdir, "--timeout", "5", "--", *server.command)
 
-    assert is_timeout(assert_error(result))
-    assert result.elapsed < 5 + ALLOWANCE
+    assert_timed_out(result, 5, server)
 
 
-@pytest.mark.parametrize("call_mode", ["is_error", "error_status", "rpc_error"])
+def test_c5_server_answers_everything_then_refuses_to_stop(workdir, fake_server):
+    """Either verdict is allowed; it must be consistent, in time and leave nothing behind."""
+    server = fake_server(stubborn=True)
+
+    result = run_probe(workdir, "--timeout", "6", "--", *server.command)
+
+    assert result.returncode in (0, 1), f"stdout={result.stdout!r} stderr={result.stderr!r}"
+    if result.returncode == 0:
+        assert_ok(result)
+    else:
+        assert_error(result)
+    assert result.elapsed < 6 + ALLOWANCE
+    assert len(server.recorded("pid")) == 2
+    assert_gone(server.recorded("pid"))
+
+
+@pytest.mark.parametrize("call_mode", ["is_error", "error_status", "rpc_error", "empty", "not_json"])
 def test_c8_validate_answers_with_an_error(workdir, fake_server, call_mode):
     server = fake_server(call_mode=call_mode)
 
