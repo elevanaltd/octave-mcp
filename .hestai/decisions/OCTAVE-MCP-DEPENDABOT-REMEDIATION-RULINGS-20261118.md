@@ -10,6 +10,7 @@ because: "CI and PyPI resolve from pyproject and ignore uv.lock, so lock-only fi
 scope: "octave-mcp"
 compression_tier: "CONSERVATIVE"
 dependency_scope: "Round 4 supersedes the earlier lock-only treatment of transitive dependencies. Keep filelock>=4.2.1 as a runtime floor in this PR; moving it to dev-only is a separate later packaging decision."
+filelock_packaging_ruling: "Operator, first-party, 2026-12-31, answering \"Should filelock later become a development-only dependency?\": \"Yes\". filelock leaves project.dependencies and keeps its floor in the dev extra and dev group (#575). This settles the packaging decision left open in dependency_scope."
 followup_issue_1: "Make the CI wheel job's MCP server probe `timeout 5s octave-mcp-server || true` (ci.yml:346) a real initialize plus tools/list check that fails on error."
 followup_issue_2: "Add octave_compile_grammar to the HTTP transport tool registry (src/octave_mcp/mcp/http_transport.py:84-86), which currently omits it although stdio registers it (server.py:172-175); this predates PR #565."
 followup_issues_verbatim: "\"yes to follow up issues\""
