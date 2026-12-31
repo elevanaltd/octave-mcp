@@ -11,7 +11,7 @@ Tests verify:
   below (meta-assertion), so a future security floor cannot go unguarded.
 - Each direct dependency carries a `>=` floor at or above the first
   patched version of its open advisories.
-- uv.lock resolves each runtime-floored package at or above its floor.
+- uv.lock resolves each runtime- or dev-floored package at or above its floor.
 - Each runtime-floored specifier admits its own declared floor.
 - The `dev` extra and the PEP-735 `dev` dependency-group stay in sync.
 - The mcp `<2` ceiling (GH#519) survives the floor raise and excludes every
@@ -39,7 +39,6 @@ UV_LOCK_PATH = Path(__file__).resolve().parents[2] / "uv.lock"
 RUNTIME_FLOORS = {
     "PyJWT": "2.15.0",
     "cryptography": "50.0.0",
-    "filelock": "4.3.0",
     "python-multipart": "0.0.31",
     "mcp": "1.30.0",
     # Transitive via mcp/httpx, floored in core metadata because pip ignores uv.lock.
@@ -50,7 +49,12 @@ RUNTIME_FLOORS = {
     "starlette": "1.3.1",
 }
 HTTP_EXTRA_FLOORS = {"starlette": "1.3.1"}
-DEV_FLOORS = {"virtualenv": "21.14.9", "black": "26.10.1", "Pygments": "2.20.0"}  # Pygments: CVE-2025-61833
+DEV_FLOORS = {
+    "virtualenv": "21.14.9",
+    "black": "26.10.1",
+    "Pygments": "2.20.0",  # CVE-2025-61833
+    "filelock": "4.3.0",
+}
 
 
 def _data() -> dict:
@@ -232,9 +236,9 @@ def _locked_versions(package: str) -> list[Version]:
 
 
 class TestUvLockSecurityFloors:
-    """uv.lock must resolve each guarded runtime dependency at or above its floor."""
+    """uv.lock must resolve each guarded runtime or dev dependency at or above its floor."""
 
-    @pytest.mark.parametrize("package,floor", sorted(RUNTIME_FLOORS.items()))
+    @pytest.mark.parametrize("package,floor", sorted(RUNTIME_FLOORS.items() | DEV_FLOORS.items()))
     def test_uv_lock_runtime_dependency_floor(self, package: str, floor: str):
         versions = _locked_versions(package)
         assert versions, f"Expected '{package}' in uv.lock, found none"
