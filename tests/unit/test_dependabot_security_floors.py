@@ -12,7 +12,7 @@ Tests verify:
 - Each direct dependency carries a `>=` floor at or above the first
   patched version of its open advisories.
 - uv.lock resolves each runtime- or dev-floored package at or above its floor.
-- Each runtime-floored specifier admits its own declared floor.
+- Each runtime- or dev-floored specifier admits its own declared floor.
 - The `dev` extra and the PEP-735 `dev` dependency-group stay in sync.
 - The mcp `<2` ceiling (GH#519) survives the floor raise and excludes every
   2.x release, including 2.0 pre-releases.
@@ -83,6 +83,14 @@ def _assert_floor(requirements: list[str], package: str, floor: str) -> None:
     assert declared >= Version(floor), f"{package} floor {declared} is below security floor {floor}"
 
 
+def _assert_admits_floor(requirements: list[str], package: str) -> None:
+    req = _requirement(requirements, package)
+    declared = _declared_floor(requirements, package)
+    assert req.specifier.contains(
+        declared
+    ), f"{package} specifier {req.specifier} excludes its own declared floor {declared}"
+
+
 def _assert_excludes_v2(spec: SpecifierSet) -> None:
     for probe in ("2.0", "2.0.0rc1", "2.2.0"):
         assert not spec.contains(probe, prereleases=True), f"mcp {spec} admits {probe}"
@@ -111,12 +119,7 @@ class TestRuntimeSecurityFloors:
 
     @pytest.mark.parametrize("package", sorted(RUNTIME_FLOORS))
     def test_runtime_dependency_specifier_admits_declared_floor(self, package: str):
-        deps = _data()["project"]["dependencies"]
-        req = _requirement(deps, package)
-        declared = _declared_floor(deps, package)
-        assert req.specifier.contains(
-            declared
-        ), f"{package} specifier {req.specifier} excludes its own declared floor {declared}"
+        _assert_admits_floor(_data()["project"]["dependencies"], package)
 
     def test_mcp_keeps_v2_ceiling(self):
         """GH#519: every 2.x release (including 2.0 pre-releases) must stay excluded."""
@@ -142,6 +145,14 @@ class TestDevSecurityFloors:
     @pytest.mark.parametrize("package,floor", sorted(DEV_FLOORS.items()))
     def test_dependency_group_floor(self, package: str, floor: str):
         _assert_floor(_data()["dependency-groups"]["dev"], package, floor)
+
+    @pytest.mark.parametrize("package", sorted(DEV_FLOORS))
+    def test_dev_extra_specifier_admits_declared_floor(self, package: str):
+        _assert_admits_floor(_data()["project"]["optional-dependencies"]["dev"], package)
+
+    @pytest.mark.parametrize("package", sorted(DEV_FLOORS))
+    def test_dependency_group_specifier_admits_declared_floor(self, package: str):
+        _assert_admits_floor(_data()["dependency-groups"]["dev"], package)
 
     def test_dev_extra_and_group_stay_in_sync(self):
         data = _data()
