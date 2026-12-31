@@ -24,7 +24,8 @@ from mcp.types import Implementation
 import octave_mcp
 
 TRANSPORTS = ["stdio", "http"]
-MADE_UP_VERSION = "99.88.77"
+# The "+" suffix catches a server that trims the version.
+MADE_UP_VERSION = "99.88.77+local.1"
 TIMEOUT = 30
 SERVER = ["-m", "octave_mcp.mcp.server"]
 # Run before octave_mcp is imported: the process then finds no octave-mcp package metadata.
