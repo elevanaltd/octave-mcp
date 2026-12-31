@@ -777,7 +777,6 @@ dependencies = [
     { name = "certifi" },
     { name = "click" },
     { name = "cryptography" },
-    { name = "filelock" },
     { name = "idna" },
     { name = "mcp" },
     { name = "pydantic" },
@@ -792,6 +791,7 @@ dependencies = [
 [package.optional-dependencies]
 dev = [
     { name = "black" },
+    { name = "filelock" },
     { name = "httpx" },
     { name = "hypothesis" },
     { name = "mypy" },
@@ -816,6 +816,7 @@ http = [
 [package.dev-dependencies]
 dev = [
     { name = "black" },
+    { name = "filelock" },
     { name = "httpx" },
     { name = "hypothesis" },
     { name = "mypy" },
@@ -838,7 +839,7 @@ requires-dist = [
     { name = "certifi", specifier = ">=2026.10.18" },
     { name = "click", specifier = ">=8.1.0" },
     { name = "cryptography", specifier = ">=50.0.0" },
-    { name = "filelock", specifier = ">=4.3.0" },
+    { name = "filelock", marker = "extra == 'dev'", specifier = ">=4.3.0" },
     { name = "httpx", marker = "extra == 'dev'", specifier = ">=0.28.0" },
     { name = "httpx", marker = "extra == 'http'", specifier = ">=0.28.0" },
     { name = "hypothesis", marker = "extra == 'dev'", specifier = ">=6.122.0" },
@@ -871,6 +872,7 @@ provides-extras = ["http", "dev"]
 [package.metadata.requires-dev]
 dev = [
     { name = "black", specifier = ">=26.10.1" },
+    { name = "filelock", specifier = ">=4.3.0" },
     { name = "httpx", specifier = ">=0.28.0" },
     { name = "hypothesis", specifier = ">=6.122.0" },
     { name = "mypy", specifier = ">=1.14.0" },
