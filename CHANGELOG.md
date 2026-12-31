@@ -63,6 +63,7 @@ Records `OCTAVE-MCP-DIRECTION-CONTAINER-RECEIPTS-PITH-20261110` (`write_rule`) a
 
 ### Fixed
 
+- **The MCP server reports the octave-mcp package version in `serverInfo.version` over stdio and HTTP** (#584). It reported the `mcp` library's version.
 - **`octave-tool-reference` `§8::UPSTREAM` no longer calls the hub copy legacy.** It now says
   octave-mcp is upstream, copies elsewhere are synced from it, and are never a re-alignment
   source.
