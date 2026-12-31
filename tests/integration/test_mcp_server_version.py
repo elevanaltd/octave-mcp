@@ -26,7 +26,19 @@ import octave_mcp
 TRANSPORTS = ["stdio", "http"]
 MADE_UP_VERSION = "99.88.77"
 TIMEOUT = 30
-SERVER = ["-m", "octave_mcp.mcp.server", "--transport"]
+SERVER = ["-m", "octave_mcp.mcp.server"]
+# Run before octave_mcp is imported: the process then finds no octave-mcp package metadata.
+HIDE_METADATA = """
+from importlib import metadata
+discover = metadata.Distribution.discover
+metadata.Distribution.discover = lambda **kwargs: (
+    dist for dist in discover(**kwargs) if dist.metadata["Name"] != "octave-mcp"
+)
+"""
+SERVER_WITHOUT_METADATA = [
+    "-c",
+    HIDE_METADATA + 'import runpy\nrunpy.run_module("octave_mcp.mcp.server", run_name="__main__", alter_sys=True)',
+]
 
 
 def server_env() -> dict[str, str]:
@@ -39,21 +51,21 @@ async def initialize(read, write) -> Implementation:
         return (await session.initialize()).serverInfo
 
 
-async def ask_stdio(env: dict[str, str]) -> Implementation:
-    params = StdioServerParameters(command=sys.executable, args=[*SERVER, "stdio"], env=env)
+async def ask_stdio(env: dict[str, str], server: list[str]) -> Implementation:
+    params = StdioServerParameters(command=sys.executable, args=[*server, "--transport", "stdio"], env=env)
     with anyio.fail_after(TIMEOUT):
         async with stdio_client(params) as (read, write):
             return await initialize(read, write)
 
 
 @contextmanager
-def http_server(env: dict[str, str], log: Path) -> Iterator[str]:
+def http_server(env: dict[str, str], log: Path, server: list[str]) -> Iterator[str]:
     """Run the HTTP server on a free local port and yield its base URL."""
     with socket.socket() as probe:
         probe.bind(("127.0.0.1", 0))
         port = probe.getsockname()[1]
     url = f"http://127.0.0.1:{port}"
-    command = [sys.executable, *SERVER, "http", "--host", "127.0.0.1", "--port", str(port)]
+    command = [sys.executable, *server, "--transport", "http", "--host", "127.0.0.1", "--port", str(port)]
     with log.open("wb") as output:
         process = subprocess.Popen(command, env=env, stdout=output, stderr=subprocess.STDOUT)
         try:
@@ -83,10 +95,10 @@ async def ask_http(url: str) -> Implementation:
                 return await initialize(read, write)
 
 
-def server_info(transport: str, env: dict[str, str], tmp_path: Path) -> Implementation:
+def server_info(transport: str, env: dict[str, str], tmp_path: Path, server: list[str] = SERVER) -> Implementation:
     if transport == "stdio":
-        return anyio.run(ask_stdio, env)
-    with http_server(env, tmp_path / "server.log") as url:
+        return anyio.run(ask_stdio, env, server)
+    with http_server(env, tmp_path / "server.log", server) as url:
         return anyio.run(ask_http, url)
 
 
@@ -123,3 +135,19 @@ def test_version_follows_the_package(transport: str, tmp_path: Path) -> None:
     assert package.stdout.strip() == MADE_UP_VERSION, "the made-up package version did not take effect"
 
     assert server_info(transport, env, tmp_path).version == MADE_UP_VERSION
+
+
+@pytest.mark.parametrize("transport", TRANSPORTS)
+def test_reports_the_fallback_without_package_metadata(transport: str, tmp_path: Path) -> None:
+    env = server_env()
+    package = subprocess.run(
+        [sys.executable, "-c", HIDE_METADATA + "import octave_mcp; print(octave_mcp.__version__)"],
+        env=env,
+        capture_output=True,
+        text=True,
+        check=True,
+        timeout=TIMEOUT,
+    )
+    assert package.stdout.strip() == "0.0.0.dev", "the package metadata is still visible"
+
+    assert server_info(transport, env, tmp_path, SERVER_WITHOUT_METADATA).version == "0.0.0.dev"
