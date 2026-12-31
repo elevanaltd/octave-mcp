@@ -36,7 +36,7 @@ PYPROJECT_PATH = Path(__file__).resolve().parents[2] / "pyproject.toml"
 RUNTIME_FLOORS = {
     "PyJWT": "2.15.0",
     "cryptography": "50.0.0",
-    "filelock": "4.2.1",
+    "filelock": "4.3.0",
     "python-multipart": "0.0.31",
     "mcp": "1.30.0",
     # Transitive via mcp/httpx, floored in core metadata because pip ignores uv.lock.
