@@ -58,6 +58,10 @@ jobs:
         with:
           python-version: ${{ matrix.python-version }}
 
+      # Before the download: checkout may clear a folder that is not yet a clone.
+      - name: Checkout code
+        uses: actions/checkout@v4
+
       - name: Download artifacts
         uses: actions/download-artifact@v4
         with:
@@ -71,7 +75,16 @@ jobs:
       - name: Test CLI commands
         run: |
           octave --version
-          octave-mcp-server --help || true
+          # An empty folder: from the checkout, the server could fall back to its schemas.
+          cd "$(mktemp -d)"
+          python - <<'PY'
+          import pathlib
+          import octave_mcp
+          path = pathlib.Path(octave_mcp.__file__).resolve()
+          print(f"octave_mcp imported from {path}")
+          assert "site-packages" in path.parts, f"not_an_installed_wheel::{path}"
+          PY
+          python "$GITHUB_WORKSPACE/tools/mcp_stdio_probe.py" -- octave-mcp-server
 
       - name: Test Python import
         run: |
