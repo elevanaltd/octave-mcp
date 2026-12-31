@@ -11,6 +11,8 @@ Tests verify:
   below (meta-assertion), so a future security floor cannot go unguarded.
 - Each direct dependency carries a `>=` floor at or above the first
   patched version of its open advisories.
+- uv.lock resolves each runtime-floored package at or above its floor.
+- Each runtime-floored specifier admits its own declared floor.
 - The `dev` extra and the PEP-735 `dev` dependency-group stay in sync.
 - The mcp `<2` ceiling (GH#519) survives the floor raise and excludes every
   2.x release, including 2.0 pre-releases.
@@ -32,11 +34,12 @@ from packaging.utils import canonicalize_name
 from packaging.version import Version
 
 PYPROJECT_PATH = Path(__file__).resolve().parents[2] / "pyproject.toml"
+UV_LOCK_PATH = Path(__file__).resolve().parents[2] / "uv.lock"
 
 RUNTIME_FLOORS = {
     "PyJWT": "2.15.0",
     "cryptography": "50.0.0",
-    "filelock": "4.2.1",
+    "filelock": "4.3.0",
     "python-multipart": "0.0.31",
     "mcp": "1.30.0",
     # Transitive via mcp/httpx, floored in core metadata because pip ignores uv.lock.
@@ -101,6 +104,15 @@ class TestRuntimeSecurityFloors:
     @pytest.mark.parametrize("package,floor", sorted(RUNTIME_FLOORS.items()))
     def test_runtime_dependency_floor(self, package: str, floor: str):
         _assert_floor(_data()["project"]["dependencies"], package, floor)
+
+    @pytest.mark.parametrize("package", sorted(RUNTIME_FLOORS))
+    def test_runtime_dependency_specifier_admits_declared_floor(self, package: str):
+        deps = _data()["project"]["dependencies"]
+        req = _requirement(deps, package)
+        declared = _declared_floor(deps, package)
+        assert req.specifier.contains(
+            declared
+        ), f"{package} specifier {req.specifier} excludes its own declared floor {declared}"
 
     def test_mcp_keeps_v2_ceiling(self):
         """GH#519: every 2.x release (including 2.0 pre-releases) must stay excluded."""
@@ -210,3 +222,21 @@ class TestEveryCveCommentedSpecifierIsGuarded:
     def test_guarded_specifier_in_its_own_section_passes(self):
         raw = '[project]\ndependencies = [\n  "PyJWT>=2.15.0",  # CVE-2026-101917\n]\n'
         assert _unguarded(raw, tomllib.loads(raw)) == []
+
+
+def _locked_versions(package: str) -> list[Version]:
+    """Return every resolved version of `package` recorded in uv.lock."""
+    lock = tomllib.loads(UV_LOCK_PATH.read_text())
+    target = canonicalize_name(package)
+    return [Version(pkg["version"]) for pkg in lock["package"] if canonicalize_name(pkg["name"]) == target]
+
+
+class TestUvLockSecurityFloors:
+    """uv.lock must resolve each guarded runtime dependency at or above its floor."""
+
+    @pytest.mark.parametrize("package,floor", sorted(RUNTIME_FLOORS.items()))
+    def test_uv_lock_runtime_dependency_floor(self, package: str, floor: str):
+        versions = _locked_versions(package)
+        assert versions, f"Expected '{package}' in uv.lock, found none"
+        for version in versions:
+            assert version >= Version(floor), f"uv.lock {package} {version} is below security floor {floor}"
