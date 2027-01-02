@@ -2546,6 +2546,18 @@ class TestParseVocabularyEnvelopes:
         assert f"holds {count} envelopes" in str(excinfo.value)
         assert "terms.oct.md" in str(excinfo.value)
 
+    def test_refusal_names_the_file_that_was_read(self, tmp_path):
+        from octave_mcp.core.hydrator import VocabularyError, parse_vocabulary
+
+        path = tmp_path / "glossary.oct.md"
+        path.write_bytes((_VOCAB + _EXTRA).encode("utf-8"))
+
+        with pytest.raises(VocabularyError) as excinfo:
+            parse_vocabulary(path)
+
+        assert "holds 2 envelopes" in str(excinfo.value)
+        assert "glossary.oct.md" in str(excinfo.value)
+
     def test_one_envelope_gives_the_same_terms(self):
         """Guard."""
         from octave_mcp.core.hydrator import parse_vocabulary
@@ -2580,6 +2592,9 @@ _MANIFEST = (
 _CURRENT = "===HYDRATED===\n" + _MANIFEST + "===END===\n"
 
 
+_META_ONLY = '===META_ONLY===\nMETA:\n  TYPE::"NOTE"\n===END===\n'
+
+
 class TestCheckStalenessEnvelopes:
     """H6 and H7: check_staleness() refuses several envelopes for a direct caller."""
 
@@ -2591,8 +2606,18 @@ class TestCheckStalenessEnvelopes:
             (_PLAIN + _CURRENT, 2),
             (_CURRENT + _EXTRA + _CURRENT, 3),
             (_PLAIN + _EXTRA, 2),
+            (_CURRENT + _EMPTY, 2),
+            (_CURRENT + _META_ONLY, 2),
         ],
-        ids=["snapshot-first", "both", "snapshot-second", "three", "no-snapshot-anywhere"],
+        ids=[
+            "snapshot-first",
+            "both",
+            "snapshot-second",
+            "three",
+            "no-snapshot-anywhere",
+            "empty-extra",
+            "meta-only-extra",
+        ],
     )
     def test_refused_with_the_count(self, content, count):
         from octave_mcp.core.hydrator import check_staleness

@@ -1021,6 +1021,8 @@ def _snapshot(source_hash: str) -> str:
 _FRESH = _snapshot(_VOCAB_HASH)
 _STALE = _snapshot(_ZERO_HASH)
 
+_META_ONLY = '===META_ONLY===\nMETA:\n  TYPE::"NOTE"\n===END===\n'
+
 _SEVERAL_CHECKED = [
     pytest.param(_FRESH + _STALE, 2, id="current-then-outdated"),
     pytest.param(_STALE + _FRESH, 2, id="outdated-then-current"),
@@ -1029,6 +1031,8 @@ _SEVERAL_CHECKED = [
     pytest.param(_FRESH + _FRESH, 2, id="both-current"),
     pytest.param(_FRESH + _EXTRA + _STALE, 3, id="three"),
     pytest.param(_PLAIN + _EXTRA, 2, id="no-snapshot-anywhere"),
+    pytest.param(_FRESH + _EMPTY, 2, id="empty-extra"),
+    pytest.param(_FRESH + _META_ONLY, 2, id="meta-only-extra"),
 ]
 
 
@@ -1068,6 +1072,16 @@ class TestHydrateCommandRefusesSeveralVocabularyEnvelopes:
         result = _hydrate_with_vocabulary(tmp_path, vocabulary)
 
         _assert_vocabulary_refusal(result, count)
+
+    def test_refusal_names_the_file_that_was_read(self, tmp_path):
+        source = _write(tmp_path / "source.oct.md", _IMPORTING)
+        vocab = _write(tmp_path / "glossary.oct.md", _VOCAB + _EXTRA)
+
+        result = CliRunner().invoke(cli, ["hydrate", str(source), "--mapping", f"@test/vocabulary={vocab}"])
+
+        assert result.exit_code != 0, result.output
+        assert "holds 2 envelopes" in result.output, result.output
+        assert "glossary.oct.md" in result.output, result.output
 
     def test_refused_when_the_vocabulary_comes_from_a_registry(self, tmp_path):
         source = _write(tmp_path / "source.oct.md", _IMPORTING.replace("@test/vocabulary", "@core/test"))
