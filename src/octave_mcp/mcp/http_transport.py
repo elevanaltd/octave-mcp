@@ -29,6 +29,8 @@ from starlette.responses import JSONResponse
 from starlette.routing import Route
 from starlette.types import Receive, Scope, Send
 
+from octave_mcp import __version__
+
 logger = logging.getLogger(__name__)
 
 # Default configuration constants
@@ -77,7 +79,7 @@ def create_mcp_server() -> MCPServer[Any, Any]:
     from octave_mcp.mcp.validate import ValidateTool
     from octave_mcp.mcp.write import WriteTool
 
-    server: MCPServer[Any, Any] = MCPServer("octave-mcp")
+    server: MCPServer[Any, Any] = MCPServer("octave-mcp", version=__version__)
 
     # Initialize all tools
     all_tools: dict[str, BaseTool] = {

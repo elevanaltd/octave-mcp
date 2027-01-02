@@ -39,6 +39,7 @@ from mcp.server import Server
 from mcp.server.stdio import stdio_server
 from mcp.types import TextContent, Tool
 
+from octave_mcp import __version__
 from octave_mcp.mcp.base_tool import BaseTool
 from octave_mcp.mcp.compile_grammar import CompileGrammarTool
 from octave_mcp.mcp.eject import EjectTool
@@ -165,7 +166,7 @@ def create_server() -> Server:
     Returns:
         Configured Server instance with tools registered
     """
-    server = Server("octave-mcp")
+    server = Server("octave-mcp", version=__version__)
 
     # Initialize all tools
     all_tools: dict[str, BaseTool] = {
