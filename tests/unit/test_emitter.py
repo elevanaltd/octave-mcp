@@ -949,13 +949,80 @@ class TestBug300MultiArgAnnotation:
         assert not needs_quotes("FOO<>")
 
 
-class TestBug301UnicodeOperators:
-    """GH#301: Values with Unicode semantic operators must NOT be quoted.
+@pytest.mark.parametrize("operator", ["∧", "→", "⊕", "⧺", "⇌", "∨", "@"])
+def test_quoted_operator_scalar_stays_literal(operator: str) -> None:
+    """GH#571: stripping quotes can turn literal text into expression syntax."""
+    value = f"a{operator}b{operator}c"
+    line = f'CHAIN::"{value}"'
+    emitted = emit(parse(f"===TEST===\n{line}\n===END===\n"))
+    assert line in emitted.splitlines()
+    assert emit(parse(emitted)) == emitted
+    assert emit_value(value, was_quoted=False) == value
+    assert emit_value(value) == value
 
-    The spec (section 3b::QUOTING_RULES) exempts defined operators in expressions.
-    Unicode operators like A->B, X|Y, P&Q normalize to their Unicode forms
-    and should NOT be quoted. The emitter's needs_quotes() is ASCII-only.
-    """
+
+def test_quoted_operator_nested_values_preserve_quotes() -> None:
+    """GH#571: preserve per-element quote provenance in lists and inline maps."""
+    source = (
+        "===TEST===\n"
+        'FLAT::["A→B",B→C]\n'
+        'MULTI::["A→B",C∧D,"E⇌F"]\n'
+        'NESTED::[["A→B"]]\n'
+        'MAPPED::[QUOTED::"A→B",BARE::C→D]\n'
+        "===END===\n"
+    )
+    emitted = emit(parse(source))
+    assert 'FLAT::["A→B",B→C]' in emitted
+    assert 'MULTI::[\n  "A→B",\n  C∧D,\n  "E⇌F"\n]' in emitted
+    assert 'NESTED::[\n  ["A→B"]\n]' in emitted
+    assert 'MAPPED::[\n  QUOTED::"A→B",\n  BARE::C→D\n]' in emitted
+    assert emit(parse(emitted)) == emitted
+    assert emit_value(InlineMap(pairs={"K": "A→B"}, value_was_quoted={"K": True})) == '[K::"A→B"]'
+    assert emit_value(InlineMap(pairs={"K": "A→B"}, value_was_quoted={"K": False})) == "[K::A→B]"
+
+
+def test_value_type_positional_spans_do_not_collide_with_quote_provenance() -> None:
+    """GH#571: positional span constructors stay compatible after adding provenance fields."""
+    lv = ListValue(["A→B"], None, 10, 17)
+    assert lv.start_byte == 10
+    assert lv.end_byte == 17
+    assert lv.item_was_quoted is None
+    assert emit_value(lv) == "[A→B]"
+
+    im = InlineMap({"K": "A→B"}, 20, 30)
+    assert im.start_byte == 20
+    assert im.end_byte == 30
+    assert im.value_was_quoted is None
+    assert emit_value(im) == "[K::A→B]"
+
+
+def test_array_append_and_prepend_preserve_existing_item_quote_provenance() -> None:
+    """GH#571: APPEND/PREPEND keeps parsed item_was_quoted for existing list entries."""
+    from octave_mcp.mcp.write_mutation import _apply_array_op_inplace
+
+    doc_append = parse('===TEST===\nITEMS::["A→B"]\n===END===\n')
+    assignment_append = doc_append.sections[0]
+    assert isinstance(assignment_append, Assignment)
+    _apply_array_op_inplace(assignment_append, "APPEND", "C→D")
+    assert isinstance(assignment_append.value, ListValue)
+    assert assignment_append.value.item_was_quoted == [True, False]
+    emitted_append = emit(doc_append)
+    assert 'ITEMS::["A→B",C→D]' in emitted_append
+    assert emit(parse(emitted_append)) == emitted_append
+
+    doc_prepend = parse('===TEST===\nITEMS::["A→B"]\n===END===\n')
+    assignment_prepend = doc_prepend.sections[0]
+    assert isinstance(assignment_prepend, Assignment)
+    _apply_array_op_inplace(assignment_prepend, "PREPEND", ["C→D", "E∧F"])
+    assert isinstance(assignment_prepend.value, ListValue)
+    assert assignment_prepend.value.item_was_quoted == [False, False, True]
+    emitted_prepend = emit(doc_prepend)
+    assert 'ITEMS::[\n  C→D,\n  E∧F,\n  "A→B"\n]' in emitted_prepend
+    assert emit(parse(emitted_prepend)) == emitted_prepend
+
+
+class TestBug301UnicodeOperators:
+    """GH#301: bare expressions with defined operators stay bare (§3b::QUOTING_RULES)."""
 
     def test_synthesis_operator_not_quoted(self):
         """Value with synthesis operator should not be quoted."""

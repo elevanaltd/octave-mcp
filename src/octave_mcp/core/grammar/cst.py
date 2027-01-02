@@ -422,6 +422,7 @@ class ListValue:
     # ADR-0006 SR2-T2 (GH#377): byte range for value-type spans.
     start_byte: int | None = None
     end_byte: int | None = None
+    item_was_quoted: list[bool] | None = field(default=None, kw_only=True)
 
 
 @dataclass
@@ -435,6 +436,7 @@ class InlineMap:
     # ADR-0006 SR2-T2 (GH#377): byte range for value-type spans.
     start_byte: int | None = None
     end_byte: int | None = None
+    value_was_quoted: dict[str, bool] | None = field(default=None, kw_only=True)
 
 
 @dataclass

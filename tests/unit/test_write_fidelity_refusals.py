@@ -22,6 +22,7 @@ from typing import Any
 
 import pytest
 
+from octave_mcp.core import emitter
 from octave_mcp.mcp.write import WriteTool
 
 _TOOL = WriteTool()
@@ -157,6 +158,17 @@ FLOW::"A→B"
 """
 
 
+@pytest.fixture
+def dequote_flow(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Recreate #510 so the real fidelity check still has a new bare-flow warning to catch."""
+    needs_quotes = emitter.needs_quotes
+
+    def drop_flow_quotes(value: Any, was_quoted: bool | None = None) -> bool:
+        return value != "A→B" and needs_quotes(value, was_quoted)
+
+    monkeypatch.setattr(emitter, "needs_quotes", drop_flow_quotes)
+
+
 class TestContentModeLoss:
     async def test_533_end_marker_in_brackets_names_the_dropped_content(self, tmp_path: Path) -> None:
         path = tmp_path / "a.oct.md"
@@ -211,10 +223,12 @@ class TestContentModeLoss:
         result = await _run(path, content=_BARE_LINE)
         _assert_refused(result, path, before, "content_loss")
 
-    async def test_510_quoted_flow_is_not_a_fixed_point(self, tmp_path: Path) -> None:
+    @pytest.mark.usefixtures("dequote_flow")
+    async def test_dequoting_flow_is_not_a_fixed_point(self, tmp_path: Path) -> None:
         path = tmp_path / "d.oct.md"
         result = await _run(path, content=_QUOTED_FLOW)
         _assert_refused(result, path, None, "not_fixed_point")
+        assert "spec_violation:bare_flow" in _violation_text(result)
 
     async def test_dry_run_returns_the_same_refusal(self, tmp_path: Path) -> None:
         path = tmp_path / "e.oct.md"
@@ -271,6 +285,7 @@ class TestViolationCapKeepsEveryClass:
         assert kinds.count("content_loss") == _MANY
         assert "content_added" in kinds
 
+    @pytest.mark.usefixtures("dequote_flow")
     async def test_refusal_shows_every_class_and_complete_counts(self, tmp_path: Path) -> None:
         """End to end: F1 finds _MANY content_loss, F2 then finds a
         not_fixed_point (#510); both classes are in the refusal."""
@@ -288,6 +303,7 @@ class TestViolationCapKeepsEveryClass:
         assert "content_loss" in message and "not_fixed_point" in message
         assert str(sum(counts.values())) in message
 
+    @pytest.mark.usefixtures("dequote_flow")
     async def test_summary_receipt_keeps_the_counts(self, tmp_path: Path) -> None:
         path = tmp_path / "many_s.oct.md"
         content = _many_losses_then('FLOW::"A→B"\n')

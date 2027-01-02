@@ -2432,6 +2432,7 @@ class Parser:
         self._check_deep_nesting(bracket_token)
 
         items: list[Any] = []
+        item_was_quoted: list[bool] = []
 
         # Parse list items
         # GH#270: Removed cross-item inline map key duplicate tracking.
@@ -2452,6 +2453,7 @@ class Parser:
                 break
 
             # Parse item value
+            item_was_quoted.append(self.current().type == TokenType.STRING)
             item = self.parse_list_item()
             items.append(item)
 
@@ -2531,6 +2533,7 @@ class Parser:
         return ListValue(
             items=items,
             tokens=token_slice,
+            item_was_quoted=item_was_quoted,
             start_byte=list_start_byte,
             end_byte=list_end_byte,
         )
@@ -2625,6 +2628,7 @@ class Parser:
             im_end_byte = self.tokens[max(0, self.pos - 1)].end_byte
             return InlineMap(
                 pairs=pairs,
+                value_was_quoted={key: value_is_quoted_string},
                 start_byte=key_token.start_byte,
                 end_byte=im_end_byte,
             )

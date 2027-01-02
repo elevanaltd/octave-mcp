@@ -56,13 +56,10 @@ if TYPE_CHECKING:
 #
 # The emitter's decision rule (see ``emitter.needs_quotes``):
 #
-# * ``was_quoted is True``  → preserve quotes UNLESS dequoting is
-#   type-safe (i.e. shape predicate matches). The Step-5 canonical
-#   preference is to dequote identifier-shaped strings even when
-#   ``was_quoted=True``; Step 3 will log that decision via
-#   ``tier_normalize.log_repair`` (per HO directive — the canonical
-#   output is preserved at Step 5 so the 10 strict-xfails REMAIN
-#   xfailed at this PR).
+# * ``was_quoted is True``  → preserve quotes around expression-shaped
+#   literals so operators stay inside the string. Plain identifier-shaped
+#   strings still dequote, and ``emit_assignment`` logs that decision via
+#   ``tier_normalize.log_repair``.
 # * ``was_quoted is False`` → emit bare when shape is identifier-like,
 #   quoted otherwise (same as ``None``).
 # * ``was_quoted is None``  → no source provenance (programmatic

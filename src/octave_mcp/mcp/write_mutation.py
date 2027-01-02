@@ -186,13 +186,26 @@ def _apply_array_op_inplace(assignment: Assignment, op: str, payload: Any) -> No
     current = assignment.value
     if isinstance(current, ListValue):
         existing = list(current.items)
+        existing_quoted = (
+            list(current.item_was_quoted)
+            if current.item_was_quoted is not None and len(current.item_was_quoted) == len(existing)
+            else None
+        )
+        new_quoted = [False] * len(new_items) if existing_quoted is not None else None
         # Drop tokens: bulk-edit invalidates the verbatim token slice. Re-emission
         # will use canonical form for the modified array's bytes (diff-locality
         # gap is documented in GH#371).
         if op == "APPEND":
-            assignment.value = ListValue(items=existing + new_items)
+            merged_items = existing + new_items
+            merged_quoted = (
+                existing_quoted + new_quoted if existing_quoted is not None and new_quoted is not None else None
+            )
         else:  # PREPEND
-            assignment.value = ListValue(items=new_items + existing)
+            merged_items = new_items + existing
+            merged_quoted = (
+                new_quoted + existing_quoted if existing_quoted is not None and new_quoted is not None else None
+            )
+        assignment.value = ListValue(items=merged_items, item_was_quoted=merged_quoted)
         _mark_dirty(assignment)
     elif isinstance(current, list):
         if op == "APPEND":
