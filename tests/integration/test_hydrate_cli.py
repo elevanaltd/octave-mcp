@@ -3,6 +3,7 @@
 Issue #48 Phase 1: Vocabulary Snapshot Hydration MVP
 """
 
+import re
 import tempfile
 from pathlib import Path
 
@@ -838,3 +839,335 @@ class TestHydratePruneManifestOption:
         # MANIFEST HYDRATION_POLICY should record PRUNE strategy
         # Note: emitter outputs PRUNE::hash (no quotes for identifier-like values)
         assert "PRUNE::hash" in result.output
+
+
+# ---------------------------------------------------------------------------
+# #592: a source file with several envelopes is refused, not hydrated
+# ---------------------------------------------------------------------------
+
+_IMPORTING = (FIXTURES_DIR / "source.oct.md").read_text(encoding="utf-8")
+_PLAIN = "===FIRST===\n§1::PART\n  K1::one\n===END===\n"
+_EXTRA = "===SECOND===\n§1::MORE\n  K2::two\n===END===\n"
+_EMPTY = "===EMPTY===\n===END===\n"
+
+_SEVERAL_ENVELOPES = [
+    pytest.param(_IMPORTING + _EXTRA, 2, id="import-in-first"),
+    pytest.param(_PLAIN + _IMPORTING, 2, id="import-in-second"),
+    pytest.param(_IMPORTING + _IMPORTING, 2, id="import-in-both"),
+    pytest.param(_PLAIN + _EXTRA, 2, id="no-import"),
+    pytest.param(_PLAIN + _EXTRA + _IMPORTING, 3, id="three-import-in-third"),
+    pytest.param(_IMPORTING + _EMPTY, 2, id="empty-extra"),
+]
+
+# What hydrate gave for tests/fixtures/hydration/source.oct.md at 5422d22c.
+# Only the HYDRATION_TIME value, new on every run, is replaced by <TIME>.
+_HYDRATED = (
+    "===DOCUMENT_WITH_IMPORT===\n"
+    "META:\n"
+    "  TYPE::SPEC\n"
+    '  VERSION::"1.0.0"\n'
+    '  PURPOSE::"Test document that imports vocabulary terms"\n'
+    "  STATUS::ACTIVE\n"
+    '§CONTEXT::SNAPSHOT["@test/vocabulary"]\n'
+    '  ALPHA::"First letter of the Greek alphabet"\n'
+    '  BETA::"Second letter of the Greek alphabet"\n'
+    '  DELTA::"Fourth letter of the Greek alphabet"\n'
+    "§SNAPSHOT::MANIFEST\n"
+    "  SOURCE_URI::vocabulary.oct.md\n"
+    '  SOURCE_HASH::"sha256:1cadb658f60eb0b6767351c0d30e4fab07715e9aeb407a63f6ba3d91463b2b9a"\n'
+    '  HYDRATION_TIME::"<TIME>"\n'
+    "  REQUESTED_VERSION::unspecified\n"
+    "  RESOLVED_VERSION::unknown\n"
+    "  HYDRATION_POLICY:\n"
+    "    DEPTH::1\n"
+    "    PRUNE::list\n"
+    "    COLLISION::error\n"
+    "§SNAPSHOT::PRUNED\n"
+    "  TERMS::[EPSILON,GAMMA]\n"
+    "§1::CONTENT\n"
+    "  USES_ALPHA::true\n"
+    "  USES_BETA::true\n"
+    "  USES_DELTA::true\n"
+    '  DESCRIPTION::"This document uses ALPHA, BETA, and DELTA terms"\n'
+    "===END===\n"
+)
+
+# Envelope markers inside a literal zone are content, not further envelopes.
+_LITERAL_ZONE = "§2::CODE\n  SAMPLE::\n```\n===SECOND===\nK2::two\n===END===\n```\n"
+_LITERAL_SOURCE = _IMPORTING.replace("===END===\n", _LITERAL_ZONE + "===END===\n")
+_LITERAL_HYDRATED = _HYDRATED.replace(
+    "===END===\n",
+    "§2::CODE\n  SAMPLE::\n  ```\n===SECOND===\nK2::two\n===END===\n  ```\n===END===\n",
+)
+
+_SINGLE_ENVELOPE = [
+    pytest.param(_IMPORTING, _HYDRATED, id="with-import"),
+    pytest.param(_LITERAL_SOURCE, _LITERAL_HYDRATED, id="markers-in-literal-zone"),
+    pytest.param(_PLAIN, _PLAIN, id="no-import"),
+]
+
+
+def _mask_time(text: str) -> str:
+    return re.sub(r'(?m)^(  HYDRATION_TIME::)"[^"\n]+"$', r'\1"<TIME>"', text)
+
+
+def _write(path: Path, text: str) -> Path:
+    path.write_bytes(text.encode("utf-8"))
+    return path
+
+
+def _hydrate_in(directory: Path, content: str, *extra: str):
+    """Run `octave hydrate` on content written next to a copy of the vocabulary."""
+    source = _write(directory / "source.oct.md", content)
+    vocab = directory / "vocabulary.oct.md"
+    vocab.write_bytes((FIXTURES_DIR / "vocabulary.oct.md").read_bytes())
+    return CliRunner().invoke(cli, ["hydrate", str(source), "--mapping", f"@test/vocabulary={vocab}", *extra])
+
+
+def _assert_refusal(result, count: int) -> None:
+    assert result.exit_code != 0, result.output
+    assert f"Cannot hydrate: file holds {count} envelopes" in result.output, result.output
+    assert "Vocabulary error" not in result.output, result.output
+
+
+class TestHydrateCommandRefusesSeveralEnvelopes:
+    """H1 and H2: `octave hydrate` refuses and writes nothing."""
+
+    @pytest.mark.parametrize(("content", "count"), _SEVERAL_ENVELOPES)
+    def test_refused_with_the_count_and_no_document_printed(self, tmp_path, content, count):
+        result = _hydrate_in(tmp_path, content)
+
+        _assert_refusal(result, count)
+        assert "===END===" not in result.output
+        assert (tmp_path / "source.oct.md").read_bytes() == content.encode()
+
+    @pytest.mark.parametrize("content", [_IMPORTING + _EXTRA, _PLAIN + _EXTRA], ids=["import", "no-import"])
+    def test_refusal_creates_no_output_file(self, tmp_path, content):
+        target = tmp_path / "out.oct.md"
+
+        result = _hydrate_in(tmp_path, content, "-o", str(target))
+
+        assert not target.exists(), result.output
+        assert sorted(p.name for p in tmp_path.iterdir()) == ["source.oct.md", "vocabulary.oct.md"]
+        assert (tmp_path / "source.oct.md").read_bytes() == content.encode()
+        _assert_refusal(result, 2)
+
+    @pytest.mark.parametrize("content", [_IMPORTING + _EXTRA, _PLAIN + _EXTRA], ids=["import", "no-import"])
+    def test_refusal_leaves_existing_output_file_unchanged(self, tmp_path, content):
+        target = _write(tmp_path / "out.oct.md", "===KEEP===\nK::keep\n===END===\n")
+        before = target.read_bytes()
+
+        result = _hydrate_in(tmp_path, content, "-o", str(target))
+
+        assert target.read_bytes() == before, result.output
+        assert (tmp_path / "source.oct.md").read_bytes() == content.encode()
+        _assert_refusal(result, 2)
+
+    @pytest.mark.parametrize("content", [_IMPORTING + _EXTRA, _PLAIN + _EXTRA], ids=["import", "no-import"])
+    def test_refusal_leaves_source_unchanged_when_it_is_the_output(self, tmp_path, content):
+        source = tmp_path / "source.oct.md"
+
+        result = _hydrate_in(tmp_path, content, "-o", str(source))
+
+        assert source.read_bytes() == content.encode(), result.output
+        _assert_refusal(result, 2)
+
+
+class TestHydrateCommandSingleEnvelopeUnchanged:
+    """H4 guard: one envelope hydrates to the same bytes as before."""
+
+    @pytest.mark.parametrize(("content", "expected"), _SINGLE_ENVELOPE)
+    def test_stdout_bytes_are_pinned(self, tmp_path, content, expected):
+        result = _hydrate_in(tmp_path, content)
+
+        assert result.exit_code == 0, result.output
+        # click.echo adds one newline after the emitted text.
+        printed = result.stdout_bytes.decode("utf-8")
+        assert _mask_time(printed).encode() == (expected + "\n").encode()
+
+    @pytest.mark.parametrize(("content", "expected"), _SINGLE_ENVELOPE)
+    def test_output_file_bytes_are_pinned(self, tmp_path, content, expected):
+        target = tmp_path / "out.oct.md"
+
+        result = _hydrate_in(tmp_path, content, "-o", str(target))
+
+        assert result.exit_code == 0, result.output
+        assert _mask_time(target.read_bytes().decode("utf-8")).encode() == expected.encode()
+
+
+# H5 and H7: vocabulary files.
+_VOCAB = (FIXTURES_DIR / "vocabulary.oct.md").read_text(encoding="utf-8")
+_OTHER_CAPSULE = (
+    '===OTHER_CAPSULE===\nMETA:\n  TYPE::"CAPSULE"\n  VERSION::"1.0.0"\n§1::OTHER\n  ZETA::"z"\n===END===\n'
+)
+
+_SEVERAL_VOCABULARIES = [
+    pytest.param(_VOCAB + _EXTRA, 2, id="extra-after"),
+    pytest.param(_OTHER_CAPSULE + _VOCAB, 2, id="terms-in-second"),
+    pytest.param(_EXTRA + _VOCAB, 2, id="first-is-not-a-capsule"),
+    pytest.param(_VOCAB + _EMPTY, 2, id="empty-extra"),
+    pytest.param(_OTHER_CAPSULE + _EXTRA + _VOCAB, 3, id="three"),
+]
+
+_ZERO_HASH = "sha256:" + "0" * 64
+_VOCAB_HASH = "sha256:1cadb658f60eb0b6767351c0d30e4fab07715e9aeb407a63f6ba3d91463b2b9a"
+
+
+def _snapshot(source_hash: str) -> str:
+    """A one-envelope hydrated file whose manifest records source_hash."""
+    return _HYDRATED.replace(_VOCAB_HASH, source_hash).replace("<TIME>", "2027-01-02T00:00:00+00:00")
+
+
+_FRESH = _snapshot(_VOCAB_HASH)
+_STALE = _snapshot(_ZERO_HASH)
+
+_META_ONLY = '===META_ONLY===\nMETA:\n  TYPE::"NOTE"\n===END===\n'
+
+_SEVERAL_CHECKED = [
+    pytest.param(_FRESH + _STALE, 2, id="current-then-outdated"),
+    pytest.param(_STALE + _FRESH, 2, id="outdated-then-current"),
+    pytest.param(_PLAIN + _STALE, 2, id="snapshot-only-in-second"),
+    pytest.param(_FRESH + _PLAIN, 2, id="snapshot-only-in-first"),
+    pytest.param(_FRESH + _FRESH, 2, id="both-current"),
+    pytest.param(_FRESH + _EXTRA + _STALE, 3, id="three"),
+    pytest.param(_PLAIN + _EXTRA, 2, id="no-snapshot-anywhere"),
+    pytest.param(_FRESH + _EMPTY, 2, id="empty-extra"),
+    pytest.param(_FRESH + _META_ONLY, 2, id="meta-only-extra"),
+]
+
+
+def _check(directory: Path, content: str):
+    """Run `octave hydrate --check` on content written next to the vocabulary."""
+    (directory / "vocabulary.oct.md").write_bytes((FIXTURES_DIR / "vocabulary.oct.md").read_bytes())
+    hydrated = _write(directory / "hydrated.oct.md", content)
+    return CliRunner().invoke(cli, ["hydrate", str(hydrated), "--check"])
+
+
+def _hydrate_with_vocabulary(directory: Path, vocabulary: str, *extra: str):
+    source = _write(directory / "source.oct.md", _IMPORTING)
+    vocab = _write(directory / "terms.oct.md", vocabulary)
+    return CliRunner().invoke(cli, ["hydrate", str(source), "--mapping", f"@test/vocabulary={vocab}", *extra])
+
+
+def _registry(directory: Path) -> Path:
+    return _write(
+        directory / "registry.oct.md",
+        '===REGISTRY===\nMETA:\n  TYPE::"REGISTRY"\n§1::VOCABULARIES\n  §1a::TEST\n'
+        '    NAME::"test"\n    PATH::"terms.oct.md"\n    VERSION::"1.0.0"\n===END===\n',
+    )
+
+
+def _assert_vocabulary_refusal(result, count: int) -> None:
+    assert result.exit_code != 0, result.output
+    assert f"holds {count} envelopes" in result.output, result.output
+    assert "terms.oct.md" in result.output, result.output
+    assert "===END===" not in result.output
+
+
+class TestHydrateCommandRefusesSeveralVocabularyEnvelopes:
+    """H5: a vocabulary file with several envelopes is refused, nothing is written."""
+
+    @pytest.mark.parametrize(("vocabulary", "count"), _SEVERAL_VOCABULARIES)
+    def test_refused_naming_the_file_and_the_count(self, tmp_path, vocabulary, count):
+        result = _hydrate_with_vocabulary(tmp_path, vocabulary)
+
+        _assert_vocabulary_refusal(result, count)
+
+    def test_refusal_names_the_file_that_was_read(self, tmp_path):
+        source = _write(tmp_path / "source.oct.md", _IMPORTING)
+        vocab = _write(tmp_path / "glossary.oct.md", _VOCAB + _EXTRA)
+
+        result = CliRunner().invoke(cli, ["hydrate", str(source), "--mapping", f"@test/vocabulary={vocab}"])
+
+        assert result.exit_code != 0, result.output
+        assert "holds 2 envelopes" in result.output, result.output
+        assert "glossary.oct.md" in result.output, result.output
+
+    def test_refused_when_the_vocabulary_comes_from_a_registry(self, tmp_path):
+        source = _write(tmp_path / "source.oct.md", _IMPORTING.replace("@test/vocabulary", "@core/test"))
+        _write(tmp_path / "terms.oct.md", _VOCAB + _EXTRA)
+
+        result = CliRunner().invoke(cli, ["hydrate", str(source), "--registry", str(_registry(tmp_path))])
+
+        _assert_vocabulary_refusal(result, 2)
+
+    def test_refusal_creates_no_output_file(self, tmp_path):
+        target = tmp_path / "out.oct.md"
+
+        result = _hydrate_with_vocabulary(tmp_path, _VOCAB + _EXTRA, "-o", str(target))
+
+        assert not target.exists(), result.output
+        assert sorted(p.name for p in tmp_path.iterdir()) == ["source.oct.md", "terms.oct.md"]
+        _assert_vocabulary_refusal(result, 2)
+
+    def test_refusal_leaves_existing_files_unchanged(self, tmp_path):
+        target = _write(tmp_path / "out.oct.md", "===KEEP===\nK::keep\n===END===\n")
+        before = target.read_bytes()
+
+        result = _hydrate_with_vocabulary(tmp_path, _VOCAB + _EXTRA, "-o", str(target))
+
+        assert target.read_bytes() == before, result.output
+        assert (tmp_path / "source.oct.md").read_bytes() == _IMPORTING.encode()
+        assert (tmp_path / "terms.oct.md").read_bytes() == (_VOCAB + _EXTRA).encode()
+        _assert_vocabulary_refusal(result, 2)
+
+
+class TestHydrateCheckRefusesSeveralEnvelopes:
+    """H6: `--check` on several envelopes exits non-zero and never reports FRESH."""
+
+    @pytest.mark.parametrize(("content", "count"), _SEVERAL_CHECKED)
+    def test_refused_with_the_count_and_never_fresh(self, tmp_path, content, count):
+        result = _check(tmp_path, content)
+
+        assert result.exit_code != 0, result.output
+        assert "FRESH" not in result.output, result.output
+        assert f"holds {count} envelopes" in result.output, result.output
+
+
+class TestHydrateSingleEnvelopeVocabularyRegistryAndCheckUnchanged:
+    """H7 guard: single-envelope vocabulary, registry and --check runs as before."""
+
+    def test_registry_run_gives_the_pinned_bytes(self, tmp_path):
+        source = _write(tmp_path / "source.oct.md", _IMPORTING.replace("@test/vocabulary", "@core/test"))
+        _write(tmp_path / "terms.oct.md", _VOCAB)
+
+        result = CliRunner().invoke(cli, ["hydrate", str(source), "--registry", str(_registry(tmp_path))])
+
+        assert result.exit_code == 0, result.output
+        expected = _HYDRATED.replace("@test/vocabulary", "@core/test")
+        expected = expected.replace("SOURCE_URI::vocabulary.oct.md", "SOURCE_URI::terms.oct.md")
+        expected = expected.replace("RESOLVED_VERSION::unknown", 'RESOLVED_VERSION::"1.0.0"')
+        assert _mask_time(result.output) == expected + "\n"
+
+    @pytest.mark.parametrize(
+        ("content", "line", "exit_code"),
+        [
+            (_FRESH, "FRESH: @test/vocabulary (hash: sha256:1cadb658f60eb...)\n", 0),
+            (
+                _STALE,
+                "STALE: @test/vocabulary (expected: sha256:0000000000000..., got: sha256:1cadb658f60eb...)\n",
+                1,
+            ),
+            (_PLAIN, "No SNAPSHOT sections found in document.\n", 0),
+            (_LITERAL_SOURCE, "No SNAPSHOT sections found in document.\n", 0),
+        ],
+        ids=["current", "outdated", "no-snapshot", "markers-in-literal-zone"],
+    )
+    def test_check_output_and_exit_are_pinned(self, tmp_path, content, line, exit_code):
+        result = _check(tmp_path, content)
+
+        assert result.output == line
+        assert result.exit_code == exit_code
+
+    def test_project_root_without_the_vocabulary_is_a_security_error(self, tmp_path):
+        outside = tmp_path / "elsewhere"
+        outside.mkdir()
+        (tmp_path / "vocabulary.oct.md").write_bytes((FIXTURES_DIR / "vocabulary.oct.md").read_bytes())
+        hydrated = _write(tmp_path / "hydrated.oct.md", _FRESH)
+
+        result = CliRunner().invoke(cli, ["hydrate", str(hydrated), "--check", "--project-root", str(outside)])
+
+        assert result.output == (
+            "ERROR: @test/vocabulary - Security violation: resolved path escapes allowed root for @test/vocabulary\n"
+        )
+        assert result.exit_code == 1

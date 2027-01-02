@@ -124,6 +124,7 @@ Records `OCTAVE-MCP-DIRECTION-CONTAINER-RECEIPTS-PITH-20261110` (`write_rule`) a
   measured budget; the other five primers are META-only updates (`VERSION`/`TOKENS` bumped to
   their exact measured counts).
 - **`octave seal` and seal verification refuse files with several envelopes** (#587). `seal` and `seal_document()` refuse them (they kept only the first); `verify_seal()` and `validate --verify-seal` report INVALID when any envelope holds a SEAL section, and NO_SEAL when none does.
+- **`octave hydrate` refuses files with several envelopes** (#592). Source files, vocabulary files and `--check` are refused, as are direct calls to `hydrate()`, `parse_vocabulary()` and `check_staleness()`; only the first envelope was read, so content was dropped or left unchecked with exit 0. Source files with several envelopes and no import used to pass through unchanged and are now refused.
 
 ### Changed
 
