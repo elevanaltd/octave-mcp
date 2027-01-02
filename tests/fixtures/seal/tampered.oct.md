@@ -1,11 +1,11 @@
 ===UNSEALED_DOC===
 META:
-  TYPE::TAMPERED
+  TYPE::TEST
   VERSION::"1.0.0"
-  DESCRIPTION::"This document was modified after sealing"
+  DESCRIPTION::"A test document without SEAL section"
 CONTENT::"This is MODIFIED content that breaks the seal"
 §SEAL::SEAL
-  SCOPE::"LINES[1,7]"
+  SCOPE::"LINES[1,8]"
   ALGORITHM::SHA256
-  HASH::b89ceb363207b008f6d3ac9386179b23d0c623c5c3c436a00f51b6ab24ca75a1
+  HASH::"4119778ca3ae8f6af469cc74cf49dd43a77bd81a7d2738830b6c611f09fcaefc"
 ===END===
