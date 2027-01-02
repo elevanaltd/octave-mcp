@@ -385,6 +385,8 @@ class TestVerifySealSeveralEnvelopes:
             (_SEALED_ONE.replace("K::one", "K::changed") + _TWO, 2),
             (_EMPTY_SEAL_A + _TWO, 2),
             (_ONE + _EMPTY_SEAL_B, 2),
+            (_SEALED_ONE.replace("§SEAL::SEAL", "§1::SEAL") + _TWO, 2),
+            (_SEALED_ONE.replace("K::one\n", "").replace("===END===", "K::one\n===END===") + _TWO, 2),
         ],
         ids=[
             "extra-after",
@@ -394,6 +396,8 @@ class TestVerifySealSeveralEnvelopes:
             "tampered-plus-extra",
             "empty-seal-first",
             "empty-seal-second",
+            "numbered-seal-heading",
+            "seal-before-content",
         ],
     )
     def test_any_seal_gives_invalid_naming_the_envelopes(self, content, count):
@@ -403,9 +407,18 @@ class TestVerifySealSeveralEnvelopes:
         assert f"{count} envelopes" in (result.message or ""), result.message
         assert "modified" not in (result.message or "").lower(), result.message
 
-    def test_no_seal_anywhere_stays_no_seal(self):
+    @pytest.mark.parametrize(
+        "content",
+        [
+            _ONE + _TWO,
+            "===A===\n§1::PART\n  K::one\n===END===\n" + _TWO,
+            "===A===\nSEAL::wax\n===END===\n" + _TWO,
+        ],
+        ids=["plain", "ordinary-section", "seal-assignment"],
+    )
+    def test_no_seal_anywhere_stays_no_seal(self, content):
         """Guard: unsealed multi-envelope files are still NO_SEAL."""
-        assert verify_seal(parse(_ONE + _TWO)).status == SealStatus.NO_SEAL
+        assert verify_seal(parse(content)).status == SealStatus.NO_SEAL
 
 
 class TestSingleEnvelopeUnchanged:
