@@ -507,10 +507,14 @@ def parse_vocabulary(vocab_path: Path) -> dict[str, str]:
         Dictionary of term names to definitions
 
     Raises:
-        VocabularyError: If file is not a valid CAPSULE
+        VocabularyError: If file is not a valid CAPSULE or holds several envelopes
     """
     content = vocab_path.read_text(encoding="utf-8")
     doc = parse(content)
+
+    if doc.additional_envelopes:
+        count = 1 + len(doc.additional_envelopes)
+        raise VocabularyError(f"Cannot read {vocab_path.name}: file holds {count} envelopes; terms come from only one")
 
     # Validate META.TYPE == "CAPSULE"
     if "TYPE" not in doc.meta:
@@ -762,6 +766,7 @@ def hydrate(
         VocabularyError: If vocabulary cannot be resolved or parsed
         CollisionError: If term collision detected with 'error' strategy
         CycleDetectionError: If circular import is detected
+        ValueError: If the source file holds several envelopes
     """
     # Issue #48 Task 2.12: Cycle detection
     # Initialize visited set on first call
@@ -783,6 +788,11 @@ def hydrate(
     # Read and parse source document
     content = source_path.read_text(encoding="utf-8")
     doc = parse(content)
+
+    # Before the no-import return: later envelopes must not pass through either
+    if doc.additional_envelopes:
+        count = 1 + len(doc.additional_envelopes)
+        raise ValueError(f"Cannot hydrate: file holds {count} envelopes; only one can be hydrated")
 
     # Find all import directives
     imports = find_imports(doc)
@@ -1069,7 +1079,14 @@ def check_staleness(
     Returns:
         List of StalenessResult, one per SNAPSHOT/MANIFEST pair found.
         Empty list if no snapshots found in document.
+
+    Raises:
+        ValueError: If the document holds several envelopes.
     """
+    if doc.additional_envelopes:
+        count = 1 + len(doc.additional_envelopes)
+        raise ValueError(f"Cannot check: file holds {count} envelopes; only one can be checked")
+
     results: list[StalenessResult] = []
 
     # Track current namespace as we iterate through sections
