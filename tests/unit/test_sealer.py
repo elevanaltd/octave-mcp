@@ -7,7 +7,6 @@ Issue #48 Phase 2 Batch 2: SEAL Cryptographic Integrity Layer
 """
 
 import hashlib
-import re
 from pathlib import Path
 
 import pytest
@@ -316,6 +315,8 @@ _ONE = "===A===\nK::one\n===END===\n"
 _TWO = "===B===\nK2::two\n===END===\n"
 _THREE = "===C===\nK3::three\n===END===\n"
 _EMPTY = "===B===\n===END===\n"
+_EMPTY_SEAL_A = "===A===\nK::one\n§SEAL::SEAL\n===END===\n"
+_EMPTY_SEAL_B = "===B===\nK2::two\n§SEAL::SEAL\n===END===\n"
 
 # The exact bytes `seal` produced for _ONE at 5422d22c.
 _SEALED_ONE = (
@@ -344,12 +345,6 @@ _SEALED_RICH = _RICH.replace(
 )
 
 
-def _names_count(message: str, count: int) -> bool:
-    """True if the message gives ``count`` next to the word "envelope"."""
-    pattern = rf"\b{count}\b[^\n]{{0,40}}envelope|envelope[^\n]{{0,40}}\b{count}\b"
-    return re.search(pattern, message, re.IGNORECASE) is not None
-
-
 class TestSealRefusesSeveralEnvelopes:
     """S3: seal_document() refuses, so a direct caller cannot lose content."""
 
@@ -366,32 +361,46 @@ class TestSealRefusesSeveralEnvelopes:
     )
     def test_seal_document_refuses_and_gives_the_count(self, content, count):
         doc = parse(content)
+        before = emit(doc)
 
         with pytest.raises(ValueError) as excinfo:
             seal_document(doc)
 
-        assert _names_count(str(excinfo.value), count), str(excinfo.value)
+        assert f"{count} envelopes" in str(excinfo.value)
+        # The caller's document is untouched by the refusal.
+        assert len(doc.additional_envelopes) == count - 1
+        assert emit(doc) == before
 
 
 class TestVerifySealSeveralEnvelopes:
     """S4: several envelopes are never VERIFIED."""
 
     @pytest.mark.parametrize(
-        "content",
+        ("content", "count"),
         [
-            _SEALED_ONE + _TWO,
-            _TWO + _SEALED_ONE,
-            _SEALED_ONE + _SEALED_ONE.replace("===A===", "===C==="),
-            _TWO + _THREE + _SEALED_ONE,
-            _SEALED_ONE.replace("K::one", "K::changed") + _TWO,
+            (_SEALED_ONE + _TWO, 2),
+            (_TWO + _SEALED_ONE, 2),
+            (_SEALED_ONE + _SEALED_ONE.replace("===A===", "===C==="), 2),
+            (_TWO + _THREE + _SEALED_ONE, 3),
+            (_SEALED_ONE.replace("K::one", "K::changed") + _TWO, 2),
+            (_EMPTY_SEAL_A + _TWO, 2),
+            (_ONE + _EMPTY_SEAL_B, 2),
         ],
-        ids=["extra-after", "extra-before", "two-sealed", "seal-third", "tampered-plus-extra"],
+        ids=[
+            "extra-after",
+            "extra-before",
+            "two-sealed",
+            "seal-third",
+            "tampered-plus-extra",
+            "empty-seal-first",
+            "empty-seal-second",
+        ],
     )
-    def test_any_seal_gives_invalid_naming_the_envelopes(self, content):
+    def test_any_seal_gives_invalid_naming_the_envelopes(self, content, count):
         result = verify_seal(parse(content))
 
         assert result.status == SealStatus.INVALID
-        assert "envelope" in (result.message or "").lower(), result.message
+        assert f"{count} envelopes" in (result.message or ""), result.message
         assert "modified" not in (result.message or "").lower(), result.message
 
     def test_no_seal_anywhere_stays_no_seal(self):
@@ -401,6 +410,9 @@ class TestVerifySealSeveralEnvelopes:
 
 class TestSingleEnvelopeUnchanged:
     """S5 guard: one envelope seals to the same bytes as before."""
+
+    def test_empty_seal_section_stays_no_seal(self):
+        assert verify_seal(parse(_EMPTY_SEAL_A)).status == SealStatus.NO_SEAL
 
     @pytest.mark.parametrize(
         ("content", "expected"),
@@ -415,8 +427,10 @@ class TestSingleEnvelopeUnchanged:
         assert verify_seal(parse(sealed)).status == SealStatus.VERIFIED
 
     def test_envelope_markers_inside_a_literal_zone_are_not_envelopes(self):
-        content = "===A===\nCODE::\n```\n===B===\nK2::two\n===END===\n```\n===END===\n"
+        payload = "```\n===B===\nK2::two\n===END===\n```\n"
+        content = f"===A===\nCODE::\n{payload}===END===\n"
 
         sealed = emit(seal_document(parse(content)))
 
+        assert payload in sealed
         assert verify_seal(parse(sealed)).status == SealStatus.VERIFIED

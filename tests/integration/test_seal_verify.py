@@ -6,7 +6,6 @@ Tests are written BEFORE implementation per build-execution skill.
 Issue #48 Phase 2 Batch 2: SEAL Verification in Validate Command
 """
 
-import re
 import tempfile
 from pathlib import Path
 
@@ -523,6 +522,8 @@ FIXTURES_DIR = Path(__file__).parent.parent / "fixtures" / "seal"
 _ONE = "===A===\nK::one\n===END===\n"
 _TWO = "===B===\nK2::two\n===END===\n"
 _THREE = "===C===\nK3::three\n===END===\n"
+_EMPTY_SEAL_A = "===A===\nK::one\n§SEAL::SEAL\n===END===\n"
+_EMPTY_SEAL_B = "===B===\nK2::two\n§SEAL::SEAL\n===END===\n"
 
 # The exact bytes `seal` produced for _ONE at 5422d22c.
 _SEALED_ONE = (
@@ -549,8 +550,15 @@ def _seal_line(output: str) -> str:
 
 def _assert_refusal(result, count: int) -> None:
     assert result.exit_code != 0, result.output
-    pattern = rf"\b{count}\b[^\n]{{0,40}}envelope|envelope[^\n]{{0,40}}\b{count}\b"
-    assert re.search(pattern, result.output, re.IGNORECASE), result.output
+    assert f"{count} envelopes" in result.output, result.output
+
+
+def _assert_invalid_for_envelopes(result, count: int) -> None:
+    line = _seal_line(result.output)
+    assert "INVALID" in line
+    assert result.exit_code == 1, result.output
+    assert f"{count} envelopes" in line, line
+    assert "modified" not in line.lower(), line
 
 
 class TestSealCommandRefusesSeveralEnvelopes:
@@ -604,25 +612,35 @@ class TestVerifySealCommandSeveralEnvelopes:
     """S4: `octave validate --verify-seal` never reports VERIFIED."""
 
     @pytest.mark.parametrize(
-        "content",
+        ("content", "count"),
         [
-            _SEALED_ONE + _TWO,
-            _TWO + _SEALED_ONE,
-            _SEALED_ONE + _SEALED_ONE.replace("===A===", "===C==="),
-            _SEALED_ONE.replace("K::one", "K::changed") + _TWO,
+            (_SEALED_ONE + _TWO, 2),
+            (_TWO + _SEALED_ONE, 2),
+            (_SEALED_ONE + _SEALED_ONE.replace("===A===", "===C==="), 2),
+            (_SEALED_ONE.replace("K::one", "K::changed") + _TWO + _THREE, 3),
+            (_EMPTY_SEAL_A + _TWO, 2),
+            (_ONE + _EMPTY_SEAL_B, 2),
         ],
-        ids=["extra-after", "extra-before", "two-sealed", "tampered-plus-extra"],
+        ids=[
+            "extra-after",
+            "extra-before",
+            "two-sealed",
+            "tampered-plus-extras",
+            "empty-seal-first",
+            "empty-seal-second",
+        ],
     )
-    def test_any_seal_gives_invalid_exit_1_naming_the_envelopes(self, tmp_path, content):
+    def test_any_seal_gives_invalid_exit_1_naming_the_envelopes(self, tmp_path, content, count):
         source = _write(tmp_path / "in.oct.md", content)
 
         result = CliRunner().invoke(cli, ["validate", str(source), "--verify-seal"])
 
-        line = _seal_line(result.output)
-        assert "INVALID" in line
-        assert result.exit_code == 1, result.output
-        assert "envelope" in line.lower(), line
-        assert "modified" not in line.lower(), line
+        _assert_invalid_for_envelopes(result, count)
+
+    def test_stdin_with_the_seal_in_a_later_envelope_is_invalid(self):
+        result = CliRunner().invoke(cli, ["validate", "--stdin", "--verify-seal"], input=_TWO + _SEALED_ONE)
+
+        _assert_invalid_for_envelopes(result, 2)
 
     @pytest.mark.parametrize(("extra_args", "exit_code"), [([], 0), (["--require-seal"], 1)])
     def test_no_seal_anywhere_stays_no_seal(self, tmp_path, extra_args, exit_code):
@@ -658,11 +676,14 @@ class TestSingleEnvelopeSealFixtures:
             assert result.output.encode() == (_SEALED_ONE + "\n").encode()
 
     @pytest.mark.parametrize(
-        ("name", "status", "exit_code"),
-        [("sealed.oct.md", "VERIFIED", 0), ("tampered.oct.md", "INVALID", 1)],
+        ("name", "line", "exit_code"),
+        [
+            ("sealed.oct.md", "Seal: VERIFIED (SHA256 match)", 0),
+            ("tampered.oct.md", "Seal: INVALID (hash mismatch - content modified)", 1),
+        ],
     )
-    def test_fixture_seal_status(self, name, status, exit_code):
+    def test_fixture_seal_status(self, name, line, exit_code):
         result = CliRunner().invoke(cli, ["validate", str(FIXTURES_DIR / name), "--verify-seal"])
 
-        assert status in _seal_line(result.output)
+        assert _seal_line(result.output) == line
         assert result.exit_code == exit_code, result.output
