@@ -9,6 +9,7 @@ Issue #48 Phase 2 Batch 2: SEAL Verification in Validate Command
 import tempfile
 from pathlib import Path
 
+import pytest
 from click.testing import CliRunner
 
 from octave_mcp.cli.main import cli
@@ -510,3 +511,179 @@ META:
             temp_path.unlink()
             if tampered_path.exists():
                 tampered_path.unlink()
+
+
+# ---------------------------------------------------------------------------
+# #587: files with several envelopes are refused, not sealed or verified
+# ---------------------------------------------------------------------------
+
+FIXTURES_DIR = Path(__file__).parent.parent / "fixtures" / "seal"
+
+_ONE = "===A===\nK::one\n===END===\n"
+_TWO = "===B===\nK2::two\n===END===\n"
+_THREE = "===C===\nK3::three\n===END===\n"
+_EMPTY_SEAL_A = "===A===\nK::one\n§SEAL::SEAL\n===END===\n"
+_EMPTY_SEAL_B = "===B===\nK2::two\n§SEAL::SEAL\n===END===\n"
+
+# The exact bytes `seal` produced for _ONE at 5422d22c.
+_SEALED_ONE = (
+    "===A===\n"
+    "K::one\n"
+    "§SEAL::SEAL\n"
+    '  SCOPE::"LINES[1,4]"\n'
+    "  ALGORITHM::SHA256\n"
+    '  HASH::"358b33d08965487a619d5f2d0d630013f846beee9a34ef549eb82ba041ddbe89"\n'
+    "===END===\n"
+)
+
+
+def _write(path: Path, text: str) -> Path:
+    path.write_bytes(text.encode("utf-8"))
+    return path
+
+
+def _seal_line(output: str) -> str:
+    lines = [line for line in output.splitlines() if line.startswith("Seal:")]
+    assert len(lines) == 1, output
+    return lines[0]
+
+
+def _assert_refusal(result, count: int) -> None:
+    assert result.exit_code != 0, result.output
+    assert f"{count} envelopes" in result.output, result.output
+
+
+def _assert_invalid_for_envelopes(result, count: int) -> None:
+    line = _seal_line(result.output)
+    assert "INVALID" in line
+    assert result.exit_code == 1, result.output
+    assert f"{count} envelopes" in line, line
+    assert "modified" not in line.lower(), line
+
+
+class TestSealCommandRefusesSeveralEnvelopes:
+    """S1 and S2: `octave seal` refuses and writes nothing."""
+
+    @pytest.mark.parametrize(
+        ("content", "count"),
+        [(_ONE + _TWO, 2), (_ONE + _TWO + _THREE, 3), (_TWO + _SEALED_ONE, 2)],
+        ids=["two", "three", "sealed-second"],
+    )
+    def test_seal_to_stdout_is_refused_with_the_count(self, tmp_path, content, count):
+        source = _write(tmp_path / "in.oct.md", content)
+
+        result = CliRunner().invoke(cli, ["seal", str(source)])
+
+        _assert_refusal(result, count)
+        # No document text is printed on refusal.
+        assert "===END===" not in result.output
+
+    def test_refusal_creates_no_output_file(self, tmp_path):
+        source = _write(tmp_path / "in.oct.md", _ONE + _TWO)
+        target = tmp_path / "out.oct.md"
+
+        result = CliRunner().invoke(cli, ["seal", str(source), "-o", str(target)])
+
+        assert not target.exists(), result.output
+        _assert_refusal(result, 2)
+        assert source.read_bytes() == (_ONE + _TWO).encode()
+        assert sorted(p.name for p in tmp_path.iterdir()) == ["in.oct.md"]
+
+    def test_refusal_leaves_existing_output_file_unchanged(self, tmp_path):
+        source = _write(tmp_path / "in.oct.md", _ONE + _TWO)
+        target = _write(tmp_path / "out.oct.md", "===KEEP===\nK::keep\n===END===\n")
+        before = target.read_bytes()
+
+        result = CliRunner().invoke(cli, ["seal", str(source), "-o", str(target)])
+
+        assert target.read_bytes() == before, result.output
+        _assert_refusal(result, 2)
+
+    def test_refusal_leaves_input_unchanged_when_output_is_the_input(self, tmp_path):
+        source = _write(tmp_path / "in.oct.md", _ONE + _TWO)
+
+        result = CliRunner().invoke(cli, ["seal", str(source), "-o", str(source)])
+
+        assert source.read_bytes() == (_ONE + _TWO).encode(), result.output
+        _assert_refusal(result, 2)
+
+
+class TestVerifySealCommandSeveralEnvelopes:
+    """S4: `octave validate --verify-seal` never reports VERIFIED."""
+
+    @pytest.mark.parametrize(
+        ("content", "count"),
+        [
+            (_SEALED_ONE + _TWO, 2),
+            (_TWO + _SEALED_ONE, 2),
+            (_SEALED_ONE + _SEALED_ONE.replace("===A===", "===C==="), 2),
+            (_SEALED_ONE.replace("K::one", "K::changed") + _TWO + _THREE, 3),
+            (_EMPTY_SEAL_A + _TWO, 2),
+            (_ONE + _EMPTY_SEAL_B, 2),
+        ],
+        ids=[
+            "extra-after",
+            "extra-before",
+            "two-sealed",
+            "tampered-plus-extras",
+            "empty-seal-first",
+            "empty-seal-second",
+        ],
+    )
+    def test_any_seal_gives_invalid_exit_1_naming_the_envelopes(self, tmp_path, content, count):
+        source = _write(tmp_path / "in.oct.md", content)
+
+        result = CliRunner().invoke(cli, ["validate", str(source), "--verify-seal"])
+
+        _assert_invalid_for_envelopes(result, count)
+
+    def test_stdin_with_the_seal_in_a_later_envelope_is_invalid(self):
+        result = CliRunner().invoke(cli, ["validate", "--stdin", "--verify-seal"], input=_TWO + _SEALED_ONE)
+
+        _assert_invalid_for_envelopes(result, 2)
+
+    @pytest.mark.parametrize(("extra_args", "exit_code"), [([], 0), (["--require-seal"], 1)])
+    def test_no_seal_anywhere_stays_no_seal(self, tmp_path, extra_args, exit_code):
+        """Guard: unsealed multi-envelope files behave as before."""
+        source = _write(tmp_path / "in.oct.md", _ONE + _TWO)
+
+        result = CliRunner().invoke(cli, ["validate", str(source), "--verify-seal", *extra_args])
+
+        assert _seal_line(result.output) == "Seal: No SEAL section found"
+        assert result.exit_code == exit_code, result.output
+
+
+class TestSingleEnvelopeSealFixtures:
+    """S5 guard: one envelope seals and verifies through the command as before."""
+
+    def test_seal_writes_the_sealed_fixture_byte_for_byte(self, tmp_path):
+        target = tmp_path / "out.oct.md"
+
+        result = CliRunner().invoke(cli, ["seal", str(FIXTURES_DIR / "unsealed.oct.md"), "-o", str(target)])
+
+        assert result.exit_code == 0, result.output
+        assert target.read_bytes() == (FIXTURES_DIR / "sealed.oct.md").read_bytes()
+
+    def test_seal_to_stdout_and_reseal_give_the_same_text(self, tmp_path):
+        source = _write(tmp_path / "in.oct.md", _ONE)
+        resealed = _write(tmp_path / "sealed.oct.md", _SEALED_ONE)
+
+        for path in (source, resealed):
+            result = CliRunner().invoke(cli, ["seal", str(path)])
+
+            assert result.exit_code == 0, result.output
+            # click.echo adds one newline after the emitted text.
+            assert result.output.encode() == (_SEALED_ONE + "\n").encode()
+
+    @pytest.mark.parametrize(
+        ("name", "line", "exit_code"),
+        [
+            ("sealed.oct.md", "Seal: VERIFIED (SHA256 match)", 0),
+            ("tampered.oct.md", "Seal: INVALID (hash mismatch - content modified)", 1),
+        ],
+    )
+    def test_fixture_seal_status(self, name, line, exit_code):
+        result = CliRunner().invoke(cli, ["validate", str(FIXTURES_DIR / name), "--verify-seal"])
+
+        assert _seal_line(result.output) == line
+        assert result.exit_code == exit_code, result.output

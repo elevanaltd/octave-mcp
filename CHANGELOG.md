@@ -123,6 +123,7 @@ Records `OCTAVE-MCP-DIRECTION-CONTAINER-RECEIPTS-PITH-20261110` (`write_rule`) a
   bracketed flow (`AUTH::[login→validate→dashboard]`), with further trims to fit the corrected,
   measured budget; the other five primers are META-only updates (`VERSION`/`TOKENS` bumped to
   their exact measured counts).
+- **`octave seal` and seal verification refuse files with several envelopes** (#587). `seal` and `seal_document()` refuse them (they kept only the first); `verify_seal()` and `validate --verify-seal` report INVALID when any envelope holds a SEAL section, and NO_SEAL when none does.
 
 ### Changed
 

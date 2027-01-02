@@ -9,6 +9,12 @@ Issue #48 Phase 2 Batch 2: SEAL Cryptographic Integrity Layer
 import hashlib
 from pathlib import Path
 
+import pytest
+
+from octave_mcp.core.emitter import emit
+from octave_mcp.core.parser import parse
+from octave_mcp.core.sealer import SealStatus, seal_document, verify_seal
+
 # Test fixtures path
 FIXTURES_DIR = Path(__file__).parent.parent / "fixtures" / "seal"
 
@@ -299,3 +305,145 @@ META:
         assert "SCOPE" in seal
         assert "ALGORITHM" in seal
         assert "HASH" in seal
+
+
+# ---------------------------------------------------------------------------
+# #587: files with several envelopes are refused, not sealed or verified
+# ---------------------------------------------------------------------------
+
+_ONE = "===A===\nK::one\n===END===\n"
+_TWO = "===B===\nK2::two\n===END===\n"
+_THREE = "===C===\nK3::three\n===END===\n"
+_EMPTY = "===B===\n===END===\n"
+_EMPTY_SEAL_A = "===A===\nK::one\n§SEAL::SEAL\n===END===\n"
+_EMPTY_SEAL_B = "===B===\nK2::two\n§SEAL::SEAL\n===END===\n"
+
+# The exact bytes `seal` produced for _ONE at 5422d22c.
+_SEALED_ONE = (
+    "===A===\n"
+    "K::one\n"
+    "§SEAL::SEAL\n"
+    '  SCOPE::"LINES[1,4]"\n'
+    "  ALGORITHM::SHA256\n"
+    '  HASH::"358b33d08965487a619d5f2d0d630013f846beee9a34ef549eb82ba041ddbe89"\n'
+    "===END===\n"
+)
+
+# Same, for a document with a grammar sentinel, META, separator, comment,
+# section and block.
+_RICH = (
+    "OCTAVE::5.1.0\n===A===\nMETA:\n  TYPE::NOTE\n---\n// lead\n" "§1::PART\n  K::one\nBLOCK:\n  L::[a,b]\n===END===\n"
+)
+_SEALED_RICH = _RICH.replace(
+    "===END===\n",
+    "§SEAL::SEAL\n"
+    '  SCOPE::"LINES[1,12]"\n'
+    "  ALGORITHM::SHA256\n"
+    '  HASH::"2c405621b6898d5b313bca034a8758c53ae91189e0620c32ba9a456a62ddf39f"\n'
+    '  GRAMMAR::"5.1.0"\n'
+    "===END===\n",
+)
+
+
+class TestSealRefusesSeveralEnvelopes:
+    """S3: seal_document() refuses, so a direct caller cannot lose content."""
+
+    @pytest.mark.parametrize(
+        ("content", "count"),
+        [
+            (_ONE + _TWO, 2),
+            (_ONE + _TWO + _THREE, 3),
+            (_ONE + _EMPTY, 2),
+            (_SEALED_ONE + _TWO, 2),
+            (_TWO + _SEALED_ONE, 2),
+        ],
+        ids=["two", "three", "empty-extra", "sealed-first", "sealed-second"],
+    )
+    def test_seal_document_refuses_and_gives_the_count(self, content, count):
+        doc = parse(content)
+        before = emit(doc)
+
+        with pytest.raises(ValueError) as excinfo:
+            seal_document(doc)
+
+        assert f"{count} envelopes" in str(excinfo.value)
+        # The caller's document is untouched by the refusal.
+        assert len(doc.additional_envelopes) == count - 1
+        assert emit(doc) == before
+
+
+class TestVerifySealSeveralEnvelopes:
+    """S4: several envelopes are never VERIFIED."""
+
+    @pytest.mark.parametrize(
+        ("content", "count"),
+        [
+            (_SEALED_ONE + _TWO, 2),
+            (_TWO + _SEALED_ONE, 2),
+            (_SEALED_ONE + _SEALED_ONE.replace("===A===", "===C==="), 2),
+            (_TWO + _THREE + _SEALED_ONE, 3),
+            (_SEALED_ONE.replace("K::one", "K::changed") + _TWO, 2),
+            (_EMPTY_SEAL_A + _TWO, 2),
+            (_ONE + _EMPTY_SEAL_B, 2),
+            (_SEALED_ONE.replace("§SEAL::SEAL", "§1::SEAL") + _TWO, 2),
+            (_SEALED_ONE.replace("K::one\n", "").replace("===END===", "K::one\n===END===") + _TWO, 2),
+        ],
+        ids=[
+            "extra-after",
+            "extra-before",
+            "two-sealed",
+            "seal-third",
+            "tampered-plus-extra",
+            "empty-seal-first",
+            "empty-seal-second",
+            "numbered-seal-heading",
+            "seal-before-content",
+        ],
+    )
+    def test_any_seal_gives_invalid_naming_the_envelopes(self, content, count):
+        result = verify_seal(parse(content))
+
+        assert result.status == SealStatus.INVALID
+        assert f"{count} envelopes" in (result.message or ""), result.message
+        assert "modified" not in (result.message or "").lower(), result.message
+
+    @pytest.mark.parametrize(
+        "content",
+        [
+            _ONE + _TWO,
+            "===A===\n§1::PART\n  K::one\n===END===\n" + _TWO,
+            "===A===\nSEAL::wax\n===END===\n" + _TWO,
+        ],
+        ids=["plain", "ordinary-section", "seal-assignment"],
+    )
+    def test_no_seal_anywhere_stays_no_seal(self, content):
+        """Guard: unsealed multi-envelope files are still NO_SEAL."""
+        assert verify_seal(parse(content)).status == SealStatus.NO_SEAL
+
+
+class TestSingleEnvelopeUnchanged:
+    """S5 guard: one envelope seals to the same bytes as before."""
+
+    def test_empty_seal_section_stays_no_seal(self):
+        assert verify_seal(parse(_EMPTY_SEAL_A)).status == SealStatus.NO_SEAL
+
+    @pytest.mark.parametrize(
+        ("content", "expected"),
+        [(_ONE, _SEALED_ONE), (_RICH, _SEALED_RICH)],
+        ids=["small", "rich"],
+    )
+    def test_sealed_bytes_are_pinned_and_reseal_and_verify_work(self, content, expected):
+        sealed = emit(seal_document(parse(content)))
+
+        assert sealed.encode() == expected.encode()
+        assert emit(seal_document(parse(sealed))).encode() == expected.encode()
+        assert verify_seal(parse(sealed)).status == SealStatus.VERIFIED
+
+    def test_envelope_markers_inside_a_literal_zone_are_not_envelopes(self):
+        payload = "```\n===B===\nK2::two\n===END===\n```\n"
+        content = f"===A===\nCODE::\n{payload}===END===\n"
+
+        sealed = emit(seal_document(parse(content)))
+
+        assert payload in sealed
+        assert verify_seal(parse(sealed)).status == SealStatus.VERIFIED
