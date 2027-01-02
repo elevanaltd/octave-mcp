@@ -19,7 +19,7 @@ from enum import Enum
 from typing import Any
 
 from octave_mcp.core.emitter import emit
-from octave_mcp.core.grammar.cst import Assignment, ASTNode, Document, Section
+from octave_mcp.core.grammar.cst import Assignment, ASTNode, Document, Envelope, Section
 
 
 class SealStatus(Enum):
@@ -83,7 +83,14 @@ def seal_document(doc: Document) -> Document:
 
     Returns:
         New Document with SEAL section added
+
+    Raises:
+        ValueError: If the document holds several envelopes.
     """
+    if doc.additional_envelopes:
+        count = 1 + len(doc.additional_envelopes)
+        raise ValueError(f"Cannot seal: file holds {count} envelopes; a seal covers only one")
+
     # First, get canonical content without any existing seal
     doc_without_seal = _remove_seal_section(doc)
     canonical_content = emit(doc_without_seal)
@@ -150,6 +157,15 @@ def verify_seal(doc: Document) -> SealVerificationResult:
     Returns:
         SealVerificationResult with status and hash information
     """
+    # Several envelopes: any SEAL section, even an empty one, is INVALID.
+    if doc.additional_envelopes:
+        envelopes: list[Document | Envelope] = [doc, *doc.additional_envelopes]
+        if any(isinstance(s, Section) and s.key == "SEAL" for e in envelopes for s in e.sections):
+            return SealVerificationResult(
+                status=SealStatus.INVALID,
+                message=f"file holds {len(envelopes)} envelopes; a seal covers only one",
+            )
+
     seal_data = extract_seal(doc)
 
     if seal_data is None:

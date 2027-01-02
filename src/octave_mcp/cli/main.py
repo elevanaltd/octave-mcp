@@ -263,7 +263,8 @@ def validate(file: str | None, use_stdin: bool, schema: str | None, fix: bool, v
 
     With --verify-seal, also checks SEAL section integrity:
     - VERIFIED: Hash matches content
-    - INVALID: Hash mismatch (content modified) - exits with code 1
+    - INVALID: Hash mismatch (content modified), or a sealed file holding
+      several envelopes - exits with code 1
     - No SEAL section: Informational message (exit 0 unless --require-seal)
 
     With --require-seal (requires --verify-seal):
@@ -361,6 +362,8 @@ def validate(file: str | None, use_stdin: bool, schema: str | None, fix: bool, v
 
             if seal_status == SealStatus.VERIFIED:
                 click.echo("Seal: VERIFIED (SHA256 match)")
+            elif seal_status == SealStatus.INVALID and doc.additional_envelopes:
+                click.echo(f"Seal: INVALID ({seal_result.message})")
             elif seal_status == SealStatus.INVALID:
                 click.echo("Seal: INVALID (hash mismatch - content modified)")
             elif seal_status == SealStatus.NO_SEAL:
