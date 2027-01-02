@@ -2504,12 +2504,12 @@ class TestHydrateRefusesSeveralEnvelopes:
 
     @pytest.mark.parametrize(("content", "count"), _SEVERAL_ENVELOPES)
     def test_hydrate_raises_and_gives_the_count(self, tmp_path, content, count):
-        from octave_mcp.core.hydrator import HydrationPolicy, VocabularyError, hydrate
+        from octave_mcp.core.hydrator import HydrationPolicy, hydrate
 
         source = tmp_path / "source.oct.md"
         source.write_bytes(content.encode("utf-8"))
 
-        with pytest.raises((ValueError, VocabularyError)) as excinfo:
+        with pytest.raises(ValueError) as excinfo:
             hydrate(source, _create_test_registry(), HydrationPolicy())
 
         assert f"Cannot hydrate: file holds {count} envelopes" in str(excinfo.value)
@@ -2540,10 +2540,10 @@ class TestParseVocabularyEnvelopes:
         path = tmp_path / "terms.oct.md"
         path.write_bytes(vocabulary.encode("utf-8"))
 
-        with pytest.raises((ValueError, VocabularyError)) as excinfo:
+        with pytest.raises(VocabularyError) as excinfo:
             parse_vocabulary(path)
 
-        assert f"{count} envelopes" in str(excinfo.value)
+        assert f"holds {count} envelopes" in str(excinfo.value)
         assert "terms.oct.md" in str(excinfo.value)
 
     def test_one_envelope_gives_the_same_terms(self):
@@ -2558,6 +2558,19 @@ class TestParseVocabularyEnvelopes:
             "EPSILON": "Fifth letter of the Greek alphabet",
         }
 
+    def test_envelope_markers_in_a_literal_zone_are_not_envelopes(self, tmp_path):
+        """Guard."""
+        from octave_mcp.core.hydrator import parse_vocabulary
+
+        path = tmp_path / "terms.oct.md"
+        # Outside every section, so the zone itself defines no term.
+        path.write_bytes(_VOCAB.replace("§1::CORE_TERMS", _MARKERS + "§1::CORE_TERMS").encode("utf-8"))
+
+        assert parse_vocabulary(path) == parse_vocabulary(FIXTURES_DIR / "vocabulary.oct.md")
+        assert "===END===\n```" in path.read_text(encoding="utf-8")
+
+
+_MARKERS = "SAMPLE::\n```\n===SECOND===\nK2::two\n===END===\n```\n"
 
 _MANIFEST = (
     '§CONTEXT::SNAPSHOT["@test/vocabulary"]\n  ALPHA::"a"\n'
@@ -2577,22 +2590,18 @@ class TestCheckStalenessEnvelopes:
             (_CURRENT + _CURRENT, 2),
             (_PLAIN + _CURRENT, 2),
             (_CURRENT + _EXTRA + _CURRENT, 3),
+            (_PLAIN + _EXTRA, 2),
         ],
-        ids=["snapshot-first", "both", "snapshot-second", "three"],
+        ids=["snapshot-first", "both", "snapshot-second", "three", "no-snapshot-anywhere"],
     )
-    def test_refused_with_the_count_and_never_fresh(self, content, count):
-        """A refusal is an exception, or results holding an ERROR; either gives the count."""
-        from octave_mcp.core.hydrator import VocabularyError, check_staleness
+    def test_refused_with_the_count(self, content, count):
+        from octave_mcp.core.hydrator import check_staleness
         from octave_mcp.core.parser import parse
 
-        try:
-            results = check_staleness(parse(content), base_path=FIXTURES_DIR)
-        except (ValueError, VocabularyError) as refusal:
-            assert f"{count} envelopes" in str(refusal)
-            return
+        with pytest.raises(ValueError) as excinfo:
+            check_staleness(parse(content), base_path=FIXTURES_DIR)
 
-        assert "FRESH" not in [r.status for r in results], results
-        assert any(r.status == "ERROR" and f"{count} envelopes" in (r.error or "") for r in results), results
+        assert f"holds {count} envelopes" in str(excinfo.value)
 
     def test_one_envelope_is_still_fresh(self):
         """Guard."""

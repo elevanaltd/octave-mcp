@@ -927,6 +927,7 @@ def _hydrate_in(directory: Path, content: str, *extra: str):
 def _assert_refusal(result, count: int) -> None:
     assert result.exit_code != 0, result.output
     assert f"Cannot hydrate: file holds {count} envelopes" in result.output, result.output
+    assert "Vocabulary error" not in result.output, result.output
 
 
 class TestHydrateCommandRefusesSeveralEnvelopes:
@@ -938,6 +939,7 @@ class TestHydrateCommandRefusesSeveralEnvelopes:
 
         _assert_refusal(result, count)
         assert "===END===" not in result.output
+        assert (tmp_path / "source.oct.md").read_bytes() == content.encode()
 
     @pytest.mark.parametrize("content", [_IMPORTING + _EXTRA, _PLAIN + _EXTRA], ids=["import", "no-import"])
     def test_refusal_creates_no_output_file(self, tmp_path, content):
@@ -980,7 +982,8 @@ class TestHydrateCommandSingleEnvelopeUnchanged:
 
         assert result.exit_code == 0, result.output
         # click.echo adds one newline after the emitted text.
-        assert _mask_time(result.output).encode() == (expected + "\n").encode()
+        printed = result.stdout_bytes.decode("utf-8")
+        assert _mask_time(printed).encode() == (expected + "\n").encode()
 
     @pytest.mark.parametrize(("content", "expected"), _SINGLE_ENVELOPE)
     def test_output_file_bytes_are_pinned(self, tmp_path, content, expected):
@@ -1025,6 +1028,7 @@ _SEVERAL_CHECKED = [
     pytest.param(_FRESH + _PLAIN, 2, id="snapshot-only-in-first"),
     pytest.param(_FRESH + _FRESH, 2, id="both-current"),
     pytest.param(_FRESH + _EXTRA + _STALE, 3, id="three"),
+    pytest.param(_PLAIN + _EXTRA, 2, id="no-snapshot-anywhere"),
 ]
 
 
@@ -1051,7 +1055,7 @@ def _registry(directory: Path) -> Path:
 
 def _assert_vocabulary_refusal(result, count: int) -> None:
     assert result.exit_code != 0, result.output
-    assert f"{count} envelopes" in result.output, result.output
+    assert f"holds {count} envelopes" in result.output, result.output
     assert "terms.oct.md" in result.output, result.output
     assert "===END===" not in result.output
 
@@ -1103,7 +1107,7 @@ class TestHydrateCheckRefusesSeveralEnvelopes:
 
         assert result.exit_code != 0, result.output
         assert "FRESH" not in result.output, result.output
-        assert f"{count} envelopes" in result.output, result.output
+        assert f"holds {count} envelopes" in result.output, result.output
 
 
 class TestHydrateSingleEnvelopeVocabularyRegistryAndCheckUnchanged:
@@ -1140,3 +1144,16 @@ class TestHydrateSingleEnvelopeVocabularyRegistryAndCheckUnchanged:
 
         assert result.output == line
         assert result.exit_code == exit_code
+
+    def test_project_root_without_the_vocabulary_is_a_security_error(self, tmp_path):
+        outside = tmp_path / "elsewhere"
+        outside.mkdir()
+        (tmp_path / "vocabulary.oct.md").write_bytes((FIXTURES_DIR / "vocabulary.oct.md").read_bytes())
+        hydrated = _write(tmp_path / "hydrated.oct.md", _FRESH)
+
+        result = CliRunner().invoke(cli, ["hydrate", str(hydrated), "--check", "--project-root", str(outside)])
+
+        assert result.output == (
+            "ERROR: @test/vocabulary - Security violation: resolved path escapes allowed root for @test/vocabulary\n"
+        )
+        assert result.exit_code == 1
