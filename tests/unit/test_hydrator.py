@@ -2478,3 +2478,38 @@ class TestPruneStrategyOptions:
 
         with pytest.raises(VocabularyError, match=r"list.*hash.*count.*elide"):
             _create_pruned_section({"term1"}, "invalid_strategy")  # type: ignore
+
+
+# ---------------------------------------------------------------------------
+# #592: a source file with several envelopes is refused, not hydrated
+# ---------------------------------------------------------------------------
+
+_IMPORTING = (FIXTURES_DIR / "source.oct.md").read_text(encoding="utf-8")
+_PLAIN = "===FIRST===\n§1::PART\n  K1::one\n===END===\n"
+_EXTRA = "===SECOND===\n§1::MORE\n  K2::two\n===END===\n"
+_EMPTY = "===EMPTY===\n===END===\n"
+
+_SEVERAL_ENVELOPES = [
+    pytest.param(_IMPORTING + _EXTRA, 2, id="import-in-first"),
+    pytest.param(_PLAIN + _IMPORTING, 2, id="import-in-second"),
+    pytest.param(_IMPORTING + _IMPORTING, 2, id="import-in-both"),
+    pytest.param(_PLAIN + _EXTRA, 2, id="no-import"),
+    pytest.param(_PLAIN + _EXTRA + _IMPORTING, 3, id="three-import-in-third"),
+    pytest.param(_IMPORTING + _EMPTY, 2, id="empty-extra"),
+]
+
+
+class TestHydrateRefusesSeveralEnvelopes:
+    """H3: hydrate() refuses, so a direct caller cannot lose content."""
+
+    @pytest.mark.parametrize(("content", "count"), _SEVERAL_ENVELOPES)
+    def test_hydrate_raises_and_gives_the_count(self, tmp_path, content, count):
+        from octave_mcp.core.hydrator import HydrationPolicy, VocabularyError, hydrate
+
+        source = tmp_path / "source.oct.md"
+        source.write_bytes(content.encode("utf-8"))
+
+        with pytest.raises((ValueError, VocabularyError)) as excinfo:
+            hydrate(source, _create_test_registry(), HydrationPolicy())
+
+        assert f"Cannot hydrate: file holds {count} envelopes" in str(excinfo.value)

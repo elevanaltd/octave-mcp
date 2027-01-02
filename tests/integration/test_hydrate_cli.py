@@ -3,6 +3,7 @@
 Issue #48 Phase 1: Vocabulary Snapshot Hydration MVP
 """
 
+import re
 import tempfile
 from pathlib import Path
 
@@ -838,3 +839,154 @@ class TestHydratePruneManifestOption:
         # MANIFEST HYDRATION_POLICY should record PRUNE strategy
         # Note: emitter outputs PRUNE::hash (no quotes for identifier-like values)
         assert "PRUNE::hash" in result.output
+
+
+# ---------------------------------------------------------------------------
+# #592: a source file with several envelopes is refused, not hydrated
+# ---------------------------------------------------------------------------
+
+_IMPORTING = (FIXTURES_DIR / "source.oct.md").read_text(encoding="utf-8")
+_PLAIN = "===FIRST===\n§1::PART\n  K1::one\n===END===\n"
+_EXTRA = "===SECOND===\n§1::MORE\n  K2::two\n===END===\n"
+_EMPTY = "===EMPTY===\n===END===\n"
+
+_SEVERAL_ENVELOPES = [
+    pytest.param(_IMPORTING + _EXTRA, 2, id="import-in-first"),
+    pytest.param(_PLAIN + _IMPORTING, 2, id="import-in-second"),
+    pytest.param(_IMPORTING + _IMPORTING, 2, id="import-in-both"),
+    pytest.param(_PLAIN + _EXTRA, 2, id="no-import"),
+    pytest.param(_PLAIN + _EXTRA + _IMPORTING, 3, id="three-import-in-third"),
+    pytest.param(_IMPORTING + _EMPTY, 2, id="empty-extra"),
+]
+
+# What hydrate gave for tests/fixtures/hydration/source.oct.md at 5422d22c.
+# Only the HYDRATION_TIME value, new on every run, is replaced by <TIME>.
+_HYDRATED = (
+    "===DOCUMENT_WITH_IMPORT===\n"
+    "META:\n"
+    "  TYPE::SPEC\n"
+    '  VERSION::"1.0.0"\n'
+    '  PURPOSE::"Test document that imports vocabulary terms"\n'
+    "  STATUS::ACTIVE\n"
+    '§CONTEXT::SNAPSHOT["@test/vocabulary"]\n'
+    '  ALPHA::"First letter of the Greek alphabet"\n'
+    '  BETA::"Second letter of the Greek alphabet"\n'
+    '  DELTA::"Fourth letter of the Greek alphabet"\n'
+    "§SNAPSHOT::MANIFEST\n"
+    "  SOURCE_URI::vocabulary.oct.md\n"
+    '  SOURCE_HASH::"sha256:1cadb658f60eb0b6767351c0d30e4fab07715e9aeb407a63f6ba3d91463b2b9a"\n'
+    '  HYDRATION_TIME::"<TIME>"\n'
+    "  REQUESTED_VERSION::unspecified\n"
+    "  RESOLVED_VERSION::unknown\n"
+    "  HYDRATION_POLICY:\n"
+    "    DEPTH::1\n"
+    "    PRUNE::list\n"
+    "    COLLISION::error\n"
+    "§SNAPSHOT::PRUNED\n"
+    "  TERMS::[EPSILON,GAMMA]\n"
+    "§1::CONTENT\n"
+    "  USES_ALPHA::true\n"
+    "  USES_BETA::true\n"
+    "  USES_DELTA::true\n"
+    '  DESCRIPTION::"This document uses ALPHA, BETA, and DELTA terms"\n'
+    "===END===\n"
+)
+
+# Envelope markers inside a literal zone are content, not further envelopes.
+_LITERAL_ZONE = "§2::CODE\n  SAMPLE::\n```\n===SECOND===\nK2::two\n===END===\n```\n"
+_LITERAL_SOURCE = _IMPORTING.replace("===END===\n", _LITERAL_ZONE + "===END===\n")
+_LITERAL_HYDRATED = _HYDRATED.replace(
+    "===END===\n",
+    "§2::CODE\n  SAMPLE::\n  ```\n===SECOND===\nK2::two\n===END===\n  ```\n===END===\n",
+)
+
+_SINGLE_ENVELOPE = [
+    pytest.param(_IMPORTING, _HYDRATED, id="with-import"),
+    pytest.param(_LITERAL_SOURCE, _LITERAL_HYDRATED, id="markers-in-literal-zone"),
+    pytest.param(_PLAIN, _PLAIN, id="no-import"),
+]
+
+
+def _mask_time(text: str) -> str:
+    return re.sub(r'(?m)^(  HYDRATION_TIME::)"[^"\n]+"$', r'\1"<TIME>"', text)
+
+
+def _write(path: Path, text: str) -> Path:
+    path.write_bytes(text.encode("utf-8"))
+    return path
+
+
+def _hydrate_in(directory: Path, content: str, *extra: str):
+    """Run `octave hydrate` on content written next to a copy of the vocabulary."""
+    source = _write(directory / "source.oct.md", content)
+    vocab = directory / "vocabulary.oct.md"
+    vocab.write_bytes((FIXTURES_DIR / "vocabulary.oct.md").read_bytes())
+    return CliRunner().invoke(cli, ["hydrate", str(source), "--mapping", f"@test/vocabulary={vocab}", *extra])
+
+
+def _assert_refusal(result, count: int) -> None:
+    assert result.exit_code != 0, result.output
+    assert f"Cannot hydrate: file holds {count} envelopes" in result.output, result.output
+
+
+class TestHydrateCommandRefusesSeveralEnvelopes:
+    """H1 and H2: `octave hydrate` refuses and writes nothing."""
+
+    @pytest.mark.parametrize(("content", "count"), _SEVERAL_ENVELOPES)
+    def test_refused_with_the_count_and_no_document_printed(self, tmp_path, content, count):
+        result = _hydrate_in(tmp_path, content)
+
+        _assert_refusal(result, count)
+        assert "===END===" not in result.output
+
+    @pytest.mark.parametrize("content", [_IMPORTING + _EXTRA, _PLAIN + _EXTRA], ids=["import", "no-import"])
+    def test_refusal_creates_no_output_file(self, tmp_path, content):
+        target = tmp_path / "out.oct.md"
+
+        result = _hydrate_in(tmp_path, content, "-o", str(target))
+
+        assert not target.exists(), result.output
+        assert sorted(p.name for p in tmp_path.iterdir()) == ["source.oct.md", "vocabulary.oct.md"]
+        assert (tmp_path / "source.oct.md").read_bytes() == content.encode()
+        _assert_refusal(result, 2)
+
+    @pytest.mark.parametrize("content", [_IMPORTING + _EXTRA, _PLAIN + _EXTRA], ids=["import", "no-import"])
+    def test_refusal_leaves_existing_output_file_unchanged(self, tmp_path, content):
+        target = _write(tmp_path / "out.oct.md", "===KEEP===\nK::keep\n===END===\n")
+        before = target.read_bytes()
+
+        result = _hydrate_in(tmp_path, content, "-o", str(target))
+
+        assert target.read_bytes() == before, result.output
+        assert (tmp_path / "source.oct.md").read_bytes() == content.encode()
+        _assert_refusal(result, 2)
+
+    @pytest.mark.parametrize("content", [_IMPORTING + _EXTRA, _PLAIN + _EXTRA], ids=["import", "no-import"])
+    def test_refusal_leaves_source_unchanged_when_it_is_the_output(self, tmp_path, content):
+        source = tmp_path / "source.oct.md"
+
+        result = _hydrate_in(tmp_path, content, "-o", str(source))
+
+        assert source.read_bytes() == content.encode(), result.output
+        _assert_refusal(result, 2)
+
+
+class TestHydrateCommandSingleEnvelopeUnchanged:
+    """H4 guard: one envelope hydrates to the same bytes as before."""
+
+    @pytest.mark.parametrize(("content", "expected"), _SINGLE_ENVELOPE)
+    def test_stdout_bytes_are_pinned(self, tmp_path, content, expected):
+        result = _hydrate_in(tmp_path, content)
+
+        assert result.exit_code == 0, result.output
+        # click.echo adds one newline after the emitted text.
+        assert _mask_time(result.output).encode() == (expected + "\n").encode()
+
+    @pytest.mark.parametrize(("content", "expected"), _SINGLE_ENVELOPE)
+    def test_output_file_bytes_are_pinned(self, tmp_path, content, expected):
+        target = tmp_path / "out.oct.md"
+
+        result = _hydrate_in(tmp_path, content, "-o", str(target))
+
+        assert result.exit_code == 0, result.output
+        assert _mask_time(target.read_bytes().decode("utf-8")).encode() == expected.encode()
